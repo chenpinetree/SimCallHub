@@ -359,11 +359,26 @@ func (mgr *Manager) EnableProfile(ctx context.Context, m *modem.Modem, iccid str
 		return err
 	}
 
-	// Trigger module soft restart to reload SIM profile
-	_ = ch.Close(ctx)
-	_, _ = m.Raw(ctx, "AT+CFUN=1,1", 5*time.Second)
+	// Power-cycle the SIM interface without rebooting the modem/USB controller;
+	// AT+CFUN=1,1 drops the USB bus and triggers LIBUSB_ERROR_IO / not found errors.
+	reloadSIMProfile(ctx, ch, m)
 
 	return nil
+}
+
+// reloadSIMProfile closes the ISD-R logical channel and power-cycles the SIM
+// slot via AT+CFUN=0 -> AT+CFUN=1 so the modem re-reads the active eSIM profile
+// without resetting the USB interface.
+func reloadSIMProfile(ctx context.Context, ch *Channel, m *modem.Modem) {
+	_ = ch.Close(ctx)
+	if err := m.SetFunctionality(ctx, modem.FunMinimum); err == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
+	_ = m.SetFunctionality(ctx, modem.FunFull)
 }
 
 // DisableProfile deactivates the specified profile.
@@ -391,8 +406,7 @@ func (mgr *Manager) DisableProfile(ctx context.Context, m *modem.Modem, iccid st
 		return err
 	}
 
-	_ = ch.Close(ctx)
-	_, _ = m.Raw(ctx, "AT+CFUN=1,1", 5*time.Second)
+	reloadSIMProfile(ctx, ch, m)
 	return nil
 }
 

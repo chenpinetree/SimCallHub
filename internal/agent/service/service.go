@@ -126,6 +126,7 @@ type Service struct {
 
 	pinBlocked atomic.Bool // a PIN attempt failed; no automatic retries
 	mmsBusy    atomic.Bool // an MMS download is running
+	simDirty   atomic.Bool // SIM/eSIM profile changed; re-read identity and SMS state
 
 	noteMu   sync.Mutex
 	lastNote string // suppresses repeating the same event
@@ -329,6 +330,14 @@ func (s *Service) serve(ctx context.Context, port io.ReadWriteCloser) error {
 		if err := s.updateCalls(ctx, m); err != nil && fatal(err) {
 			return err
 		}
+		if s.simDirty.Swap(false) || (haveIdentity && status.SIM != modem.SIMReady) {
+			haveIdentity = false
+			smsReady = false
+			s.update(func(snap *Snapshot) {
+				snap.Identity = modem.Identity{}
+				snap.SMSReady = false
+			})
+		}
 		if !haveIdentity && status.SIM == modem.SIMReady {
 			id, err := m.ReadIdentity(ctx)
 			if err != nil {
@@ -435,6 +444,12 @@ func (s *Service) serve(ctx context.Context, port io.ReadWriteCloser) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// InvalidateSIM marks the cached SIM identity and SMS readiness as stale so the
+// next poll re-reads them (for example after switching an eSIM profile).
+func (s *Service) InvalidateSIM() {
+	s.simDirty.Store(true)
 }
 
 // Do runs fn against the connected modem between polls. It fails with

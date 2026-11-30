@@ -52,7 +52,11 @@ func (s *Server) deviceESimEnable(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err := d.Do(r.Context(), func(ctx context.Context, m *modem.Modem) error {
-		return esimManager.EnableProfile(ctx, m, req.ICCID)
+		if err := esimManager.EnableProfile(ctx, m, req.ICCID); err != nil {
+			return err
+		}
+		d.InvalidateSIM()
+		return nil
 	})
 	if err != nil {
 		s.opError(w, err)
@@ -78,7 +82,11 @@ func (s *Server) deviceESimDisable(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err := d.Do(r.Context(), func(ctx context.Context, m *modem.Modem) error {
-		return esimManager.DisableProfile(ctx, m, req.ICCID)
+		if err := esimManager.DisableProfile(ctx, m, req.ICCID); err != nil {
+			return err
+		}
+		d.InvalidateSIM()
+		return nil
 	})
 	if err != nil {
 		s.opError(w, err)
