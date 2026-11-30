@@ -1,88 +1,109 @@
-# simcallhub (SIMs Manager)
+# SimCallHub
 
 [中文](README.md)
 
-![simcallhub: your phone number, now with an assistant](docs/images/promo-hero.jpg)
+**Smart 4G/5G Cellular Voice Gateway & SMS Hub (v1.4.2)**  
+Built in Go with an embedded React Web UI and SQLite: native SIP VoIP PBX, auto-connected browser call audio, iOS direct/cloud-relay dual mode, SGP.22 eSIM management, realtime AI call answering, privacy-first LLM SMS classification, RBAC multi-user accounts, and multi-channel notifications.
 
-simcallhub watches the phone number in a cellular modem (Quectel EC20; other Quectel and SIMCom modules are recognised but untested) plugged into a computer you keep running. It:
+---
 
-- receives SMS and sorts them with an LLM (verification codes, bills, deliveries, marketing, spam, carrier, notices, personal). Messages are redacted locally before they are sent to the model;
-- lets an AI answer calls you miss. It asks who is calling and why, then saves a summary. It uses Alibaba Cloud Bailian (Model Studio) realtime speech models;
-- pushes messages, missed calls and call summaries to Telegram, Feishu (Lark), DingTalk or WeCom;
-- serves a web admin UI for conversations, replies, calls through the modem's SIM (browser microphone), device health and settings.
+## ✨ Key Features
 
-It is a single Go binary for macOS and Linux (including NAS boxes) with an embedded React UI and a local SQLite database. The UI and most documentation are in Chinese, since the project targets mainland Chinese carriers.
+- **📱 Native SIP VoIP & Browser Calling**: Pure Go RFC 3261/3550 engine (`PCMU`/`PCMA`, `inband`/`rfc-2833` DTMF) compatible with Zoiper, Groundwire, MicroSIP, and Telephone. Browser calls auto-connect audio by default with autoplay-policy fallback recovery.
+- **📲 iOS Companion & Dual-Mode Access**: Works with the SimCallHub iOS app, supporting both **free direct connection** and **cloud relay** modes (`Settings → iOS & Cloud Relay`).
+- **🤖 Realtime AI Call Assistant**: Supports **ByteDance Doubao Realtime** and **Alibaba Cloud Bailian Qwen-Omni-Realtime**. Unanswered calls roll over to full-duplex AI answering with custom persona, daily/per-caller limits, call recording, and instant summary push.
+- **💳 Chip-Level SGP.22 eSIM Manager**: Reads EID, free NVM, and profiles on soldered eUICC chips and removable cards (**Xesim X7/X2, 5ber, estk.me**). Supports one-click profile switching via `AT+CFUN=0/1` slot reset without dropping the USB link, plus disable, rename, and delete.
+- **✉️ Privacy-First LLM SMS Sorting & MMS**: Masks sensitive numbers/codes locally via regex before calling Qwen / DeepSeek / OpenAI-compatible models to categorize SMS into 9 buckets with one-tap OTP copy. Also supports MMS reception, contacts, and caller labeling.
+- **🔔 Multi-Channel Notifications**: Pushes filtered SMS, incoming/missed calls, AI summaries, and urgent call alerts to WeCom, Feishu (Lark), DingTalk, and Telegram Bot.
+- **👥 Multi-User RBAC**: Default admin account (`admin` / `admin`) with full permissions, plus sub-accounts with per-device/SIM and per-module access control.
+- **⚡ Driverless `libusb` Direct Access**: Talks directly to `/dev/bus/usb` without kernel `option.ko` serial drivers (ideal for Synology DSM 7.x), with auto-reconnect and self-signed HTTPS.
 
-![Every SMS sorted by an LLM, codes one tap to copy](docs/images/promo-sms.jpg)
+---
 
-![Calls answered by AI first, summed up in one line](docs/images/promo-calls.jpg)
+## 🖥️ Supported Hardware & OS
 
-![Several SIMs, one dashboard](docs/images/promo-devices.jpg)
+| Category | Supported | Notes |
+| :--- | :--- | :--- |
+| **Modems** | Quectel **EC20 / EC25 / EG25** (recommended)<br>EC21 / EG91 / EG95 / SIM7600 | EC20/EC25 verified end-to-end (UAC voice, SMS, SGP.22 eSIM) |
+| **eSIM / eUICC** | Onboard eUICC, Xesim X7/X2, 5ber, estk.me | Uses standard 3GPP `AT+CCHO` / `AT+CGLA` ISD-R channels |
+| **Host OS** | Synology DSM 6.2/7.x, fnOS, Linux (`amd64`/`arm64`), macOS | Multi-arch Docker images and standalone binaries |
 
-<sub>The numbers, messages and calls in these screenshots are made-up demo data.</sub>
+---
 
-> **Before you use it**
->
-> - Use it only on your own number. Do not use it for bulk messaging or to intercept messages that are not yours.
-> - **Call recording**: many jurisdictions require telling the other party. By default only calls the AI answers are recorded. You can turn recording off.
-> - **AI answering**: by default the assistant does not announce that it is an AI, but it answers truthfully when sincerely asked. Where the law requires disclosure, enable "接通后主动说明自己是 AI" in the AI answering settings.
-> - **Where data goes**:
->   - redacted SMS go to the LLM you configure;
->   - call audio is streamed to Bailian while the AI answers;
->   - pushed content passes through the push platform.
->
->   Everything else stays on your machine.
-> - MIT licensed, without warranty. You bear any costs (SMS, calls, LLM usage) and consequences of using it.
+## 🐳 Quick Start
 
-## Quick start
+### 1. Docker Compose (Recommended)
 
-Plug in the modem, then on Linux or macOS run:
+Create `docker-compose.yml` (`network_mode: host` is recommended to avoid NAT issues with SIP/RTP):
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/chenpinetree/SimCallHub/main/scripts/install.sh | sh
+```yaml
+version: '3.8'
+
+services:
+  simcallhub:
+    image: simcallhub:v1.4.2
+    container_name: simcallhub
+    restart: unless-stopped
+    privileged: true
+    network_mode: host
+    devices:
+      - /dev/bus/usb:/dev/bus/usb
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Asia/Shanghai
+      - SIMCALLHUB_DATA=/data
+      - SIM_SIP_USER=1001
+      - SIM_SIP_PASS=12345678
+      - SIM_SIP_LISTEN=0.0.0.0:5060
+    command: ["serve", "-listen", "0.0.0.0", "-transport", "usb"]
 ```
 
-The script picks the release for your system and CPU, checks its SHA256, puts `simcallhub` in `/usr/local/bin` (or `~/.local/bin` when that is not writable) and offers to start it. Answer `y` to LAN access on a headless NAS or Raspberry Pi. It then prints the admin UI address and the first password for the user `admin`. The certificate is self-signed: accept it in the browser.
+- **Synology Offline Package**: Load the matching archive (`docker load -i simcallhub.tar` for x86_64 or `docker load -i simcallhub-arm64.tar` for ARM64), then run `docker compose up -d`.
+- **Web Console**: Open `https://<NAS_IP>:9081` (accept the self-signed certificate). Default login is **`admin` / `admin`** — change it right after your first login.
 
-Then, in 设置 (Settings), configure classification (智能分类), push channels (消息推送) and AI answering (AI 接听). Each section has a test button.
-
-The agent runs in the background and keeps running when you close the terminal. Nothing is set to start with the computer:
-
-```sh
-simcallhub start        # start; -lan allows LAN access. Options are remembered for the next start
-simcallhub status       # running? where is the admin UI? (exit code 3 when stopped)
-simcallhub stop         # stop
-```
-
-- **Upgrade**: run the install command again. A running agent is stopped, replaced and started again with its options.
-- **Slow GitHub**: `SIMCALLHUB_VERSION=v1.2.3` picks a release; `SIMCALLHUB_MIRROR` prefixes GitHub download links. Or download a release by hand and run `./simcallhub start`.
-- **Linux permissions**: as a normal user you need the `dialout` group (`uucp` on Arch) for the modem's serial ports. `simcallhub udev-rules` prints udev rules that keep ModemManager off the modems and let `plugdev` reset them when they hang.
-- **Uninstall**: `simcallhub stop` and delete the program. Data is in `~/.simcallhub`.
-
-Building from source:
+### 2. Building from Source / CLI
 
 ```sh
-brew install libusb pkg-config   # macOS only
-make build                       # bin/simcallhub
-make linux                       # static Linux amd64/arm64 binaries (serial transport)
+# Requires libusb + pkg-config (macOS) or libusb-1.0-0-dev (Linux)
+make build
+./bin/simcallhub serve -listen 0.0.0.0 -transport usb
+
+# Useful CLI commands
+simcallhub passwd          # Reset admin password
+simcallhub at 'ATI'        # Send raw AT command while stopped
+simcallhub version         # Print version
 ```
 
-Other commands:
+---
 
-| Command | What it does |
-|---|---|
-| `simcallhub serve` | Run in the foreground (Ctrl+C stops it) |
-| `simcallhub passwd` | Change the admin password |
-| `simcallhub backup` / `restore` | Move your data to another machine |
-| `simcallhub at 'ATI'` | Send raw AT commands while the service is stopped |
-| `simcallhub version` | Print the version |
+## 🛠️ SIP Client Essentials (e.g. Zoiper)
 
-See [README.md](README.md) for the full documentation: flags, health checks, calls, AI answering, push rules, HTTPS and security.
+Works with **Zoiper**, **Groundwire**, **MicroSIP**, and **Telephone**. Key settings:
 
-## Contributing
+1. **Account**: Domain `<NAS_IP>:5060`, username/password matching `SIM_SIP_USER` / `SIM_SIP_PASS`, Outbound Proxy **off**.
+2. **Transport**: Use **`UDP`**; disable TLS and IPv6.
+3. **Disable STUN**: Keep `Enable STUN` **off** on LAN to prevent one-way or silent RTP audio.
+4. **Codecs**: Keep only **`u-law (PCMU)`** and **`a-law (PCMA)`** enabled; disable video codecs (`VP8`, `H.264`).
+5. **DTMF**: Set to **`inband`** for reliable IVR / carrier hotline keypad input.
 
-Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as described in [SECURITY.md](SECURITY.md).
+---
 
-## License
+## ⚙️ Key Environment Variables & Flags
 
-[MIT](LICENSE)
+| Variable / Flag | Default | Description |
+| :--- | :--- | :--- |
+| `SIMCALLHUB_DATA` / `-data` | `/data` | SQLite DB, recordings, config, and TLS certificates |
+| `SIMCALLHUB_PORT` / `-port` | `9081` | Web UI HTTPS port |
+| `SIM_SIP_LISTEN` / `-sip-listen` | `0.0.0.0:5060` | SIP signaling listen address and UDP port |
+| `SIM_SIP_USER` / `-sip-user` | `1001` | Default SIP extension username |
+| `SIM_SIP_PASS` / `-sip-pass` | `12345678` | Default SIP extension password |
+| `-sip-rtp-start` / `-sip-rtp-end` | `20000` / `20100` | RTP media UDP port range |
+| `-sip-timeout` | `20` | Ring timeout in seconds before AI takeover |
+| `-transport` | `usb` | Modem transport: `usb` (`libusb`) or `serial` |
+
+---
+
+## 📄 License
+
+[MIT](LICENSE). Issues and pull requests are welcome.
