@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-**基于 4G/5G 蜂窝模组的智能电话网关与短信中枢（v1.4.2）**  
+**基于 4G/5G 蜂窝模组的智能电话网关与短信中枢（v1.4.3）**  
 集成纯 Go 原生 SIP VoIP 分机、网页免点击自动接入通话、iOS 直连/云中继双模式、SGP.22 eSIM 在线切卡、双实时语音大模型 AI 代接、大模型短信脱敏分类、多账号权限管理与全渠道即时推送。
 
 ---
@@ -17,6 +17,16 @@
 - **🔔 全渠道消息推送**：支持企业微信、飞书、钉钉、Telegram Bot，可按短信分类、来电振铃、未接来电、AI 纪要与紧急来电规则过滤推送。
 - **👥 多账号 RBAC 权限管理**：默认管理员 `admin / admin`（拥有全部权限，可改名改密），支持创建子账号并精细授权可访问的设备/SIM 卡及功能模块。
 - **⚡ libusb 免驱直连**：用户态直接挂载 `/dev/bus/usb` 通信，无需群晖 DSM 7.x 移除的 `option.ko` 内核串口驱动；内置断线重连与 SQLite 单文件存储，首次启动自动生成自签 HTTPS 证书。
+
+---
+
+## 📲 配套 iOS 客户端
+
+需配合本项目容器服务端使用，支持通过**免费直连模式**（局域网 / 公网 HTTPS）或**云中继模式**在 iPhone 上远程收发短信、接听/回拨电话与播放通话录音、查看信号与 SIM 卡状态及在线切换 eSIM 配置。
+
+- **App Store 下载**：[https://apps.apple.com/app/id6838159599](https://apps.apple.com/app/id6838159599)
+
+<img src="docs/images/simcallhub_appstore_qr.png" alt="SimCallHub App Store 下载二维码" width="180" />
 
 ---
 
@@ -41,7 +51,7 @@ version: '3.8'
 
 services:
   simcallhub:
-    image: simcallhub:v1.4.2
+    image: simcallhub:v1.4.3
     container_name: simcallhub
     restart: unless-stopped
     privileged: true

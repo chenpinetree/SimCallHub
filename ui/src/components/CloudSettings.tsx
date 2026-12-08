@@ -65,14 +65,15 @@ export function CloudSection() {
   const [apiBase, setApiBase] = useState("https://api.sim-callhub.com");
   const [relayBase, setRelayBase] = useState("wss://relay.sim-callhub.com");
   const [confirmUnbind, setConfirmUnbind] = useState(false);
+  const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
-    if (cloud) {
+    if (cloud && !dirty) {
       setDeviceName(cloud.deviceName || "SimCallHub");
       setApiBase(cloud.apiBase || "https://api.sim-callhub.com");
       setRelayBase(cloud.relayBase || "wss://relay.sim-callhub.com");
     }
-  }, [cloud]);
+  }, [cloud, dirty]);
 
   const updateMutation = useMutation({
     mutationFn: (payload: {
@@ -83,6 +84,7 @@ export function CloudSection() {
       pushEnabled?: boolean;
     }) => api.put<CloudSettings>("/api/settings/cloud", payload),
     onSuccess: (updated, vars) => {
+      setDirty(false);
       qc.setQueryData(["cloud-settings"], updated);
       if (vars.mode === "direct") {
         toast.ok("已切换为免费直连模式，本地已断开所有云端连接");
@@ -259,7 +261,7 @@ export function CloudSection() {
                   <Field label="设备备注名称" hint="将显示在 iPhone 端设备列表中">
                     <Input
                       value={deviceName}
-                      onChange={(e) => setDeviceName(e.target.value)}
+                      onChange={(e) => { setDirty(true); setDeviceName(e.target.value); }}
                       placeholder="例如 家里群晖 NAS"
                     />
                   </Field>
@@ -337,7 +339,7 @@ export function CloudSection() {
                   <Field label="API 接口地址">
                     <Input
                       value={apiBase}
-                      onChange={(e) => setApiBase(e.target.value)}
+                      onChange={(e) => { setDirty(true); setApiBase(e.target.value); }}
                       disabled={cloud.paired}
                       className="font-mono text-xs"
                     />
@@ -345,7 +347,7 @@ export function CloudSection() {
                   <Field label="WebSocket 中继地址">
                     <Input
                       value={relayBase}
-                      onChange={(e) => setRelayBase(e.target.value)}
+                      onChange={(e) => { setDirty(true); setRelayBase(e.target.value); }}
                       disabled={cloud.paired}
                       className="font-mono text-xs"
                     />

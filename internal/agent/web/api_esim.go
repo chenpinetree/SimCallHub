@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 
 	"github.com/chenpinetree/SimCallHub/internal/agent/esim"
@@ -46,7 +45,10 @@ func (s *Server) deviceESimEnable(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ICCID string `json:"iccid"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ICCID == "" {
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.ICCID == "" {
 		writeError(w, http.StatusBadRequest, "invalid iccid")
 		return
 	}
@@ -76,7 +78,10 @@ func (s *Server) deviceESimDisable(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ICCID string `json:"iccid"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ICCID == "" {
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.ICCID == "" {
 		writeError(w, http.StatusBadRequest, "invalid iccid")
 		return
 	}
@@ -106,7 +111,10 @@ func (s *Server) deviceESimDelete(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ICCID string `json:"iccid"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ICCID == "" {
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.ICCID == "" {
 		writeError(w, http.StatusBadRequest, "invalid iccid")
 		return
 	}
@@ -133,7 +141,10 @@ func (s *Server) deviceESimNickname(w http.ResponseWriter, r *http.Request) {
 		ICCID    string `json:"iccid"`
 		Nickname string `json:"nickname"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ICCID == "" {
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.ICCID == "" {
 		writeError(w, http.StatusBadRequest, "invalid request")
 		return
 	}

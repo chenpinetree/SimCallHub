@@ -182,7 +182,7 @@ export function Logs() {
                           )}
                           <span className={clsx(e.level === "error" && "text-bad")}>{text}</span>
                         </div>
-                        <span className="hidden shrink-0 opacity-0 transition group-hover:opacity-100 sm:block">
+                        <span className="hidden shrink-0 sm:opacity-0 transition sm:group-hover:opacity-100 sm:block">
                           <CopyButton text={`${dateTime(e.at)} [${e.level}] ${e.text}`} label="复制" />
                         </span>
                       </li>

@@ -54,10 +54,12 @@ type Notifier struct {
 	Bots      Bots
 	CloudPush CloudPushSender
 
-	once   sync.Once
-	queues map[Kind]chan Note
+	once     sync.Once
+	queues   map[Kind]chan Note
+	retrySem chan struct{}
 
 	mu      sync.Mutex
+	runCtx  context.Context
 	failing map[Kind]bool // the last send failed; logged once until it recovers
 }
 
@@ -68,13 +70,27 @@ func (n *Notifier) init() {
 			n.queues[k] = make(chan Note, queueSize)
 		}
 		n.queues[KindIOSPush] = make(chan Note, queueSize)
+		n.retrySem = make(chan struct{}, 8)
 		n.failing = map[Kind]bool{}
 	})
+}
+
+func (n *Notifier) context() context.Context {
+	n.mu.Lock()
+	ctx := n.runCtx
+	n.mu.Unlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
 }
 
 // Run sends queued notes until ctx ends.
 func (n *Notifier) Run(ctx context.Context) {
 	n.init()
+	n.mu.Lock()
+	n.runCtx = ctx
+	n.mu.Unlock()
 	var wg sync.WaitGroup
 	for kind, queue := range n.queues {
 		wg.Add(1)
@@ -208,6 +224,17 @@ func (n *Notifier) deliver(ctx context.Context, kind Kind, note Note) {
 		}
 		if attempt == 0 {
 			n.setFailing(ctx, kind, err)
+			if n.retrySem != nil {
+				select {
+				case n.retrySem <- struct{}{}:
+					go func() {
+						defer func() { <-n.retrySem }()
+						n.deliverRetries(ctx, kind, note, err, wait)
+					}()
+					return
+				default:
+				}
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -218,6 +245,47 @@ func (n *Notifier) deliver(ctx context.Context, kind Kind, note Note) {
 		}
 	}
 	n.setFailing(ctx, kind, err)
+}
+
+func (n *Notifier) deliverRetries(ctx context.Context, kind Kind, note Note, lastErr error, firstWait time.Duration) {
+	err := lastErr
+	wait := firstWait
+	for attempt := 1; ; attempt++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-note.Done:
+			return
+		case <-time.After(wait):
+		}
+		if note.expired() {
+			return
+		}
+		cfg, cerr := n.Config(ctx)
+		if cerr != nil {
+			return
+		}
+		if kind == KindIOSPush {
+			if !n.cloudReady(ctx) {
+				return
+			}
+		} else if !cfg.Ready(kind) {
+			return
+		}
+		if err = n.Send(ctx, kind, cfg, note); err == nil {
+			n.setFailing(ctx, kind, nil)
+			return
+		}
+		if note.expired() {
+			return
+		}
+		var ok bool
+		wait, ok = retryable(err, attempt)
+		if !ok {
+			n.setFailing(ctx, kind, err)
+			return
+		}
+	}
 }
 
 // setFailing logs the first failure of an outage and its recovery.
@@ -260,22 +328,27 @@ func (n *Notifier) Messages(msgs []store.Message) {
 }
 
 func (n *Notifier) pushMessage(ctx context.Context, id int64) {
+	runCtx := n.context()
 	deadline := time.Now().Add(classifyWait)
-	wait := n.ClassifierReady != nil && n.ClassifierReady(ctx)
+	wait := n.ClassifierReady != nil && n.ClassifierReady(runCtx)
 	for {
-		m, err := n.Store.GetMessage(ctx, id)
+		m, err := n.Store.GetMessage(runCtx, id)
 		if err != nil {
 			return
 		}
 		if m.Category != "" || !wait || time.Now().After(deadline) {
-			cfg, err := n.Config(ctx)
+			cfg, err := n.Config(runCtx)
 			if err != nil || !cfg.Rules.wantsSMS(m.Category) {
 				return
 			}
-			n.enqueue(cfg, MessageNote(m, n.name(m.Peer), n.deviceName(ctx, m.DeviceID), cfg.Rules.MaskCodes))
+			n.enqueue(cfg, MessageNote(m, n.name(m.Peer), n.deviceName(runCtx, m.DeviceID), cfg.Rules.MaskCodes))
 			return
 		}
-		time.Sleep(time.Second)
+		select {
+		case <-runCtx.Done():
+			return
+		case <-time.After(time.Second):
+		}
 	}
 }
 

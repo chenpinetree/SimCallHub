@@ -285,7 +285,9 @@ export function KV({ label, value, mono, hint }: { label: ReactNode; value: Reac
 
 export function CopyButton({ text, label = "复制", className, size = "sm" }: { text: string; label?: string; className?: string; size?: "sm" | "md" }) {
   const [done, setDone] = useState(false);
+  const timerRef = useRef<number | null>(null);
   const toast = useToast();
+  useEffect(() => () => { if (timerRef.current !== null) window.clearTimeout(timerRef.current); }, []);
   return (
     <Button
       size={size}
@@ -297,7 +299,8 @@ export function CopyButton({ text, label = "复制", className, size = "sm" }: {
         try {
           await navigator.clipboard.writeText(text);
           setDone(true);
-          setTimeout(() => setDone(false), 1500);
+          if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+          timerRef.current = window.setTimeout(() => setDone(false), 1500);
         } catch {
           toast.error("复制失败，请手动选择文字复制");
         }

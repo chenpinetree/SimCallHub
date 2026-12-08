@@ -47,18 +47,19 @@ export function ESimCard({ d }: { d: DeviceStatus }) {
   const [renameICCID, setRenameICCID] = useState<string | null>(null);
   const [newNick, setNewNick] = useState("");
 
+  const devID = encodeURIComponent(d.id);
   const { data: esim, isLoading, refetch, isFetching } = useQuery<ESimInfo>({
     queryKey: ["esim", d.id],
-    queryFn: () => api.get<ESimInfo>(`/api/devices/${d.id}/esim`),
+    queryFn: () => api.get<ESimInfo>(`/api/devices/${devID}/esim`),
     enabled: d.online,
   });
 
   const mutation = useMutation({
     mutationFn: async ({ action, iccid, nickname }: { action: string; iccid: string; nickname?: string }) => {
       if (action === "nickname") {
-        return api.post(`/api/devices/${d.id}/esim/nickname`, { iccid, nickname });
+        return api.post(`/api/devices/${devID}/esim/nickname`, { iccid, nickname });
       }
-      return api.post(`/api/devices/${d.id}/esim/${action}`, { iccid });
+      return api.post(`/api/devices/${devID}/esim/${action}`, { iccid });
     },
     onSuccess: (_, vars) => {
       toast.ok(vars.action === "enable" ? "已发送启用并切换指令，模组正在重新搜网..." : "操作成功");
@@ -97,13 +98,18 @@ export function ESimCard({ d }: { d: DeviceStatus }) {
           }
         />
         <CardBody className="py-8 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-muted/40">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-panel-2">
             <Cpu className="h-6 w-6 text-muted" />
           </div>
           <h3 className="mt-3 text-sm font-medium">当前为普通物理 SIM 卡</h3>
           <p className="mt-1 text-xs text-muted max-w-md mx-auto">
             未检测到 eUICC / eSIM 芯片响应。如果你的卡板焊接了 eSIM 芯片或插有 Xesim / 5ber / estk / 9eSIM 等可写卡，请确认模组与卡槽接触良好。
           </p>
+          {esim?.error && (
+            <p className="mt-2 text-xs text-bad font-mono break-all max-w-md mx-auto">
+              检测详情：{esim.error}
+            </p>
+          )}
         </CardBody>
       </Card>
     );
@@ -128,7 +134,7 @@ export function ESimCard({ d }: { d: DeviceStatus }) {
         />
         <CardBody>
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-lg border bg-muted/20 p-3 sm:col-span-2">
+            <div className="rounded-lg border border-line bg-panel-2 p-3 sm:col-span-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs text-muted">EID (eUICC Identifier)</div>
                 {esim.cardBrand && <Badge tone="info">{esim.cardBrand}</Badge>}
@@ -137,7 +143,7 @@ export function ESimCard({ d }: { d: DeviceStatus }) {
                 {esim.eid || "未读取到 EID"}
               </div>
             </div>
-            <div className="rounded-lg border bg-muted/20 p-3">
+            <div className="rounded-lg border border-line bg-panel-2 p-3">
               <div className="text-xs text-muted">已安装 Profile / 剩余可用容量</div>
               <div className="mt-1 text-sm font-medium">
                 {profiles.length} 个配置文件
@@ -149,7 +155,7 @@ export function ESimCard({ d }: { d: DeviceStatus }) {
                 ) : null}
               </div>
             </div>
-            <div className="rounded-lg border bg-muted/20 p-3">
+            <div className="rounded-lg border border-line bg-panel-2 p-3">
               <div className="text-xs text-muted">SGP.22 协议 / 固件版本</div>
               <div className="mt-1 text-sm font-medium font-mono">
                 {esim.svn ? `SGP.22 v${esim.svn}` : "SGP.22"}
@@ -167,7 +173,7 @@ export function ESimCard({ d }: { d: DeviceStatus }) {
           subtitle="点击即可一键切换当前激活的运营商卡配置文件"
           icon={Cpu}
         />
-        <CardBody className="divide-y p-0">
+        <CardBody className="divide-y divide-line p-0">
           {profiles.length === 0 ? (
             <div className="py-8 text-center text-sm text-muted">
               芯片内暂无已下载的 eSIM 配置文件
@@ -238,7 +244,7 @@ export function ESimCard({ d }: { d: DeviceStatus }) {
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="text-red-500 hover:text-red-600"
+                      className="text-bad hover:text-bad hover:bg-bad/10"
                       onClick={() => {
                         setTargetICCID(p.iccid);
                         setConfirmAction("delete");
@@ -288,20 +294,21 @@ export function ESimCard({ d }: { d: DeviceStatus }) {
           onClose={() => setRenameICCID(null)}
           title="修改配置文件备注名称"
           footer={
-            <div className="flex justify-end gap-2">
+            <>
               <Button variant="secondary" onClick={() => setRenameICCID(null)}>
                 取消
               </Button>
               <Button
                 variant="primary"
                 loading={mutation.isPending}
+                disabled={!newNick.trim()}
                 onClick={() => {
-                  mutation.mutate({ action: "nickname", iccid: renameICCID, nickname: newNick });
+                  mutation.mutate({ action: "nickname", iccid: renameICCID, nickname: newNick.trim() });
                 }}
               >
                 保存
               </Button>
-            </div>
+            </>
           }
         >
           <div className="space-y-2 py-2">

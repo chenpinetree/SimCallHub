@@ -116,6 +116,14 @@ func (s *Server) pairCloud(w http.ResponseWriter, r *http.Request) {
 	}
 	apiBase := cmp.Or(strings.TrimSpace(req.APIBase), saved.APIBase, cloudrelay.DefaultAPIBase)
 	relayBase := cmp.Or(strings.TrimSpace(req.RelayBase), saved.RelayBase, cloudrelay.DefaultRelayBase)
+	if err := validateOutboundURL(r.Context(), apiBase); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if err := validateOutboundURL(r.Context(), relayBase); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
 	name := cmp.Or(strings.TrimSpace(req.Name), saved.DeviceName, "SimCallHub")
 
 	devID, devSecret, err := cloudrelay.Register(r.Context(), apiBase, req.Code, name)

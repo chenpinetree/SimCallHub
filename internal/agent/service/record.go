@@ -118,6 +118,7 @@ func (s *Service) saveRecording(ctx context.Context, b *audioBridge) {
 		return
 	}
 	if err := s.store.SetCallRecording(ctx, b.recordID, rel); err != nil {
+		_ = os.Remove(path)
 		s.note(ctx, "warn", "保存通话录音失败："+err.Error())
 		return
 	}

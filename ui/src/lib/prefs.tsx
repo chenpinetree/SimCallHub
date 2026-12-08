@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 export type Mode = "simple" | "pro";
 export type Theme = "system" | "dark" | "light";
@@ -46,19 +46,22 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
     return () => media.removeEventListener("change", apply);
   }, [theme]);
 
-  const value: Prefs = {
-    mode,
-    pro: mode === "pro",
-    setMode: (m) => {
-      setModeState(m);
-      save("simcallhub.mode", m);
-    },
-    theme,
-    setTheme: (t) => {
-      setThemeState(t);
-      save("simcallhub.theme", t);
-    },
-  };
+  const value = useMemo<Prefs>(
+    () => ({
+      mode,
+      pro: mode === "pro",
+      setMode: (m) => {
+        setModeState(m);
+        save("simcallhub.mode", m);
+      },
+      theme,
+      setTheme: (t) => {
+        setThemeState(t);
+        save("simcallhub.theme", t);
+      },
+    }),
+    [mode, theme],
+  );
   return <PrefsContext.Provider value={value}>{children}</PrefsContext.Provider>;
 }
 

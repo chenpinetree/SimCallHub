@@ -110,8 +110,17 @@ func (r *Registrar) GenerateNonce() string {
 	b := make([]byte, 16)
 	rand.Read(b)
 	nonce := hex.EncodeToString(b)
+	now := time.Now()
 	r.mu.Lock()
-	r.nonces[nonce] = time.Now().Add(5 * time.Minute)
+	for k, exp := range r.nonces {
+		if now.After(exp) {
+			delete(r.nonces, k)
+		}
+	}
+	if len(r.nonces) >= 4096 {
+		clear(r.nonces)
+	}
+	r.nonces[nonce] = now.Add(5 * time.Minute)
 	r.mu.Unlock()
 	return nonce
 }
@@ -139,6 +148,9 @@ func (r *Registrar) Authenticate(msg *SIPMessage) (string, bool) {
 	}
 	auth := ParseDigestAuth(authHeader)
 	if auth == nil {
+		return "", false
+	}
+	if !r.CheckNonce(auth.Nonce) {
 		return "", false
 	}
 	expectedPass, ok := r.GetAccountPassword(auth.Username)

@@ -212,7 +212,7 @@ function Yellow({ q, pages, onSave, onEdit }: { q: string; pages: UseQueryResult
                     </span>
                   ))}
                 </div>
-                <div className="flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                <div className="flex items-center gap-0.5 sm:opacity-0 transition sm:group-hover:opacity-100 focus-within:opacity-100">
                   <IconButton icon={Pencil} label="编辑" onClick={() => onEdit(o)} />
                   {o.edited && <IconButton icon={RotateCcw} label="恢复内置" onClick={() => setConfirm({ org: o, restore: true })} />}
                   <IconButton icon={Trash2} label="删除" onClick={() => setConfirm({ org: o, restore: false })} className="hover:text-bad" />

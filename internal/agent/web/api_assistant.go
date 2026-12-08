@@ -179,6 +179,10 @@ func (s *Server) putAssistant(w http.ResponseWriter, r *http.Request) {
 		cfg.Voicemail.Items = []assistant.VoicemailItem{}
 	}
 	cfg.Normalize()
+	if err := validateOutboundURL(r.Context(), cfg.URL); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
 	if err := cfg.Validate(); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -210,6 +214,10 @@ func (s *Server) testAssistant(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.withAssistantKey(r, req)
 	if err != nil {
 		s.keyError(w, err)
+		return
+	}
+	if err := validateOutboundURL(r.Context(), cfg.URL); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
 	if err := cfg.Validate(); err != nil {

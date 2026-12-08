@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -76,6 +77,11 @@ func (s *Store) MessageClassifyLogs(ctx context.Context, messageID int64) ([]Cla
 // RecentClassifyLogs pages through the log, newest first. source filters by
 // rule/llm/manual; failed selects attempts with an error.
 func (s *Store) RecentClassifyLogs(ctx context.Context, source string, failed bool, limit, offset int) ([]ClassifyLog, int, error) {
+	return s.RecentClassifyLogsFor(ctx, source, failed, nil, limit, offset)
+}
+
+// RecentClassifyLogsFor pages through the classification log, optionally restricted to allowedDevices.
+func (s *Store) RecentClassifyLogsFor(ctx context.Context, source string, failed bool, allowedDevices []string, limit, offset int) ([]ClassifyLog, int, error) {
 	where, args := "WHERE 1 = 1", []any{}
 	if source != "" {
 		where += " AND l.source = ?"
@@ -84,8 +90,18 @@ func (s *Store) RecentClassifyLogs(ctx context.Context, source string, failed bo
 	if failed {
 		where += " AND l.error <> ''"
 	}
+	if allowedDevices != nil {
+		if len(allowedDevices) == 0 {
+			return nil, 0, nil
+		}
+		placeholders := strings.Repeat("?,", len(allowedDevices))
+		where += " AND m.device_id IN (" + placeholders[:len(placeholders)-1] + ")"
+		for _, id := range allowedDevices {
+			args = append(args, id)
+		}
+	}
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM classify_log l `+where, args...).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM classify_log l LEFT JOIN messages m ON m.id = l.message_id `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	logs, err := s.queryClassifyLogs(ctx, where+` ORDER BY l.id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)

@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	// NAS systems and containers may lack /usr/share/zoneinfo; times in the
@@ -436,13 +437,22 @@ func runServe(args []string) error {
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 
-	go devices.Run(ctx)
-	go pruneRecordings(ctx, st, conf, recordings, log)
-	go notifier.Run(ctx)
-	go worker.Run(ctx)
-	go relayClient.Run(ctx)
+	var bgWG sync.WaitGroup
+	startBG := func(fn func()) {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			fn()
+		}()
+	}
+	startBG(func() { devices.Run(ctx) })
+	startBG(func() { pruneRecordings(ctx, st, conf, recordings, log) })
+	startBG(func() { notifier.Run(ctx) })
+	startBG(func() { worker.Run(ctx) })
+	startBG(func() { relayClient.Run(ctx) })
 	errc := make(chan error, 2)
 	scheme, err := serveWeb(httpServer, *useTLS, *tlsCert, *tlsKey, *dataDir, log, errc)
 	if err != nil {
@@ -466,7 +476,9 @@ func runServe(args []string) error {
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return httpServer.Shutdown(shutdown)
+	err = httpServer.Shutdown(shutdown)
+	bgWG.Wait()
+	return err
 }
 
 // serveWeb starts the web server: HTTPS with plain HTTP redirected on the

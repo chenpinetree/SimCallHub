@@ -13,9 +13,21 @@ export function useLiveUpdates(enabled: boolean): boolean {
   const [live, setLive] = useState(false);
   useEffect(() => {
     if (!enabled) return;
+    let hadError = false;
     const es = new EventSource("/api/stream");
-    es.onopen = () => setLive(true);
-    es.onerror = () => setLive(false);
+    es.onopen = () => {
+      setLive(true);
+      if (hadError) {
+        hadError = false;
+        for (const key of ["status", "messages", "calls", "conversations"]) {
+          qc.invalidateQueries({ queryKey: [key] });
+        }
+      }
+    };
+    es.onerror = () => {
+      hadError = true;
+      setLive(false);
+    };
     es.addEventListener("status", () => qc.invalidateQueries({ queryKey: ["status"] }));
     es.addEventListener("messages", () => {
       for (const key of ["messages", "message", "conversations", "thread", "status", "activity"]) qc.invalidateQueries({ queryKey: [key] });

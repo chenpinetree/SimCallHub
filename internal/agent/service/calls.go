@@ -431,6 +431,7 @@ type audioStats struct {
 type audioBridge struct {
 	port io.ReadWriteCloser
 	done chan struct{}
+	wg   sync.WaitGroup
 	up   chan []byte
 	// monitor carries the assistant's speech to the browsers, mixed into
 	// the caller's audio so the owner hears both sides.
@@ -477,7 +478,11 @@ func (a *AudioStream) Write(pcm []byte) error {
 		case <-b.up:
 		default:
 		}
-		b.up <- frame
+		select {
+		case b.up <- frame:
+		case <-b.done:
+			return io.ErrClosedPipe
+		}
 		b.mu.Lock()
 		b.stats.Dropped++
 		b.mu.Unlock()
@@ -561,14 +566,22 @@ func (s *Service) startAudio(ctx context.Context, m *modem.Modem) {
 	}
 	if dir := s.opts.AudioDebugDir; dir != "" {
 		stamp := time.Now().Format("20060102-150405")
-		b.rxFile, _ = os.Create(filepath.Join(dir, "call-"+stamp+"-rx.pcm"))
-		b.txFile, _ = os.Create(filepath.Join(dir, "call-"+stamp+"-tx.pcm"))
-		s.note(ctx, "info", "正在录制通话音频诊断文件："+filepath.Join(dir, "call-"+stamp+"-*.pcm"))
+		rxPath := filepath.Join(dir, "call-"+stamp+"-rx.pcm")
+		txPath := filepath.Join(dir, "call-"+stamp+"-tx.pcm")
+		var rxErr, txErr error
+		b.rxFile, rxErr = os.Create(rxPath)
+		b.txFile, txErr = os.Create(txPath)
+		if rxErr != nil || txErr != nil {
+			s.note(ctx, "warn", fmt.Sprintf("创建音频诊断文件失败: rx=%v tx=%v", rxErr, txErr))
+		} else {
+			s.note(ctx, "info", "正在录制通话音频诊断文件："+filepath.Join(dir, "call-"+stamp+"-*.pcm"))
+		}
 	}
 	s.audioMu.Lock()
 	s.audio = b
 	s.audioMu.Unlock()
 	s.update(func(snap *Snapshot) { snap.Audio.Active, snap.Audio.Error = true, "" })
+	b.wg.Add(2)
 	go s.pumpAudio(b)
 	go s.paceUplink(b)
 }
@@ -576,6 +589,7 @@ func (s *Service) startAudio(ctx context.Context, m *modem.Modem) {
 // pumpAudio reads the audio port and hands whole frames to every listener;
 // a slow browser drops frames rather than delaying the others.
 func (s *Service) pumpAudio(b *audioBridge) {
+	defer b.wg.Done()
 	buf := make([]byte, 4096)
 	var pending []byte
 	var align aligner
@@ -706,6 +720,7 @@ func roughness(frame []byte) (ratio, rms float64) {
 // paceUplink writes one frame every 20 ms and publishes the stream's
 // statistics once a second.
 func (s *Service) paceUplink(b *audioBridge) {
+	defer b.wg.Done()
 	tick := time.NewTicker(frameTime)
 	defer tick.Stop()
 	silence := make([]byte, audioFrame)
@@ -784,6 +799,7 @@ func (s *Service) stopAudio(ctx context.Context, m *modem.Modem) {
 	if b != nil {
 		close(b.done)
 		b.port.Close()
+		b.wg.Wait()
 		for _, f := range []*os.File{b.rxFile, b.txFile} {
 			if f != nil {
 				f.Close()

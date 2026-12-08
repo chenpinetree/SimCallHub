@@ -247,14 +247,25 @@ func (c *peekedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 // RedirectHTTPS sends plain HTTP requests to the same address over HTTPS.
 func RedirectHTTPS(fallbackHost string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host := r.Host
-		if host == "" {
-			host = fallbackHost
-		}
+		host := sanitizeRedirectHost(r.Host, fallbackHost)
 		// Temporary, so turning TLS off later does not leave browsers stuck
 		// on a cached redirect.
 		http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusTemporaryRedirect)
 	})
+}
+
+func sanitizeRedirectHost(raw, fallback string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, "/\\@ \t\r\n") {
+		return fallback
+	}
+	if _, _, err := net.SplitHostPort(raw); err != nil {
+		// Host without port (or invalid host:port); reject if it contains ':'.
+		if strings.Contains(raw, ":") && !strings.HasPrefix(raw, "[") {
+			return fallback
+		}
+	}
+	return raw
 }
 
 // ErrNoCert is returned when only one of the certificate and key is given.

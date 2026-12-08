@@ -30,6 +30,7 @@ type InviteTarget struct {
 // CallSession coordinates one active SIP-to-Cellular phone call.
 type CallSession struct {
 	CallID     string
+	RecordID   int64
 	Direction  CallDirection
 	CallerNum  string
 	CalleeNum  string
@@ -51,10 +52,11 @@ type CallSession struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu     sync.Mutex
-	active bool
-	closed bool
-	log    *slog.Logger
+	mu      sync.Mutex
+	active  bool
+	closed  bool
+	onClose func()
+	log     *slog.Logger
 }
 
 // NewCallSession creates a new call session.
@@ -73,22 +75,27 @@ func NewCallSession(callID string, dir CallDirection, modem *service.Service, lo
 
 // StartAudioBridge runs the bidirectional PCM <-> RTP bridge between EC20 and the SIP client.
 func (s *CallSession) StartAudioBridge(rtp *RTPStream, remoteRTP *net.UDPAddr) {
+	var audio *service.AudioStream
+	if s.ModemSvc != nil {
+		audio = s.ModemSvc.AttachAudio()
+	}
+
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		if audio != nil {
+			audio.Close()
+		}
 		return
 	}
 	s.RTPStream = rtp
 	s.RTPStream.SetRemoteAddr(remoteRTP)
+	s.AudioStream = audio
 	s.active = true
+	codec := s.Codec
 	s.mu.Unlock()
 
-	// Attach to modem's call audio
-	if s.ModemSvc != nil {
-		s.AudioStream = s.ModemSvc.AttachAudio()
-	}
-
-	s.log.Info("audio bridge established", "call_id", s.CallID, "remote_rtp", remoteRTP.String(), "codec", s.Codec)
+	s.log.Info("audio bridge established", "call_id", s.CallID, "remote_rtp", remoteRTP.String(), "codec", codec)
 
 	// Goroutine 1: Modem -> SIP (Downlink)
 	go s.downlinkLoop()
@@ -193,14 +200,23 @@ func (s *CallSession) Close() {
 	}
 	s.closed = true
 	s.active = false
+	audio := s.AudioStream
+	rtp := s.RTPStream
+	onClose := s.onClose
+	s.AudioStream = nil
+	s.RTPStream = nil
+	s.onClose = nil
 	s.cancel()
 	s.mu.Unlock()
 
-	if s.AudioStream != nil {
-		s.AudioStream.Close()
+	if audio != nil {
+		audio.Close()
 	}
-	if s.RTPStream != nil {
-		s.RTPStream.Close()
+	if rtp != nil {
+		rtp.Close()
+	}
+	if onClose != nil {
+		onClose()
 	}
 
 	s.log.Info("call session closed", "call_id", s.CallID)

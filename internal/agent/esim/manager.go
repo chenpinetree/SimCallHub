@@ -63,7 +63,7 @@ func detectCardBrand(aid string) string {
 func (mgr *Manager) GetInfo(ctx context.Context, m *modem.Modem) (*EUICCInfo, error) {
 	ch, err := OpenISDRChannel(ctx, m)
 	if err != nil {
-		return &EUICCInfo{Supported: false}, nil
+		return nil, err
 	}
 	defer ch.Close(ctx)
 
@@ -361,24 +361,28 @@ func (mgr *Manager) EnableProfile(ctx context.Context, m *modem.Modem, iccid str
 
 	// Power-cycle the SIM interface without rebooting the modem/USB controller;
 	// AT+CFUN=1,1 drops the USB bus and triggers LIBUSB_ERROR_IO / not found errors.
-	reloadSIMProfile(ctx, ch, m)
-
-	return nil
+	return reloadSIMProfile(ctx, ch, m)
 }
 
 // reloadSIMProfile closes the ISD-R logical channel and power-cycles the SIM
 // slot via AT+CFUN=0 -> AT+CFUN=1 so the modem re-reads the active eSIM profile
 // without resetting the USB interface.
-func reloadSIMProfile(ctx context.Context, ch *Channel, m *modem.Modem) {
+func reloadSIMProfile(ctx context.Context, ch *Channel, m *modem.Modem) error {
 	_ = ch.Close(ctx)
-	if err := m.SetFunctionality(ctx, modem.FunMinimum); err == nil {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(1500 * time.Millisecond):
-		}
+	if err := m.SetFunctionality(ctx, modem.FunMinimum); err != nil {
+		_ = m.SetFunctionality(ctx, modem.FunFull)
+		return fmt.Errorf("reset SIM slot (CFUN=0): %w", err)
 	}
-	_ = m.SetFunctionality(ctx, modem.FunFull)
+	select {
+	case <-ctx.Done():
+		_ = m.SetFunctionality(context.WithoutCancel(ctx), modem.FunFull)
+		return ctx.Err()
+	case <-time.After(1500 * time.Millisecond):
+	}
+	if err := m.SetFunctionality(ctx, modem.FunFull); err != nil {
+		return fmt.Errorf("restore modem radio (CFUN=1): %w", err)
+	}
+	return nil
 }
 
 // DisableProfile deactivates the specified profile.
@@ -406,8 +410,7 @@ func (mgr *Manager) DisableProfile(ctx context.Context, m *modem.Modem, iccid st
 		return err
 	}
 
-	reloadSIMProfile(ctx, ch, m)
-	return nil
+	return reloadSIMProfile(ctx, ch, m)
 }
 
 // DeleteProfile permanently removes an installed profile from the eUICC.

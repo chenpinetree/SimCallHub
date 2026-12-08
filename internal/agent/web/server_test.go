@@ -24,6 +24,10 @@ import (
 	"github.com/chenpinetree/SimCallHub/internal/agent/store"
 )
 
+func init() {
+	allowLoopbackForTest = true
+}
+
 type testEnv struct {
 	ts     *httptest.Server
 	client *http.Client

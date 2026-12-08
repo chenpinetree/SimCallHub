@@ -27,6 +27,9 @@ export function startRingtone() {
   if (timer !== undefined) return;
   try {
     ctx = new AudioContext();
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
   } catch {
     return;
   }

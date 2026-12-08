@@ -34,7 +34,7 @@ export function Calls() {
 
   // Opening the page clears the missed-call badge.
   useEffect(() => {
-    if (status?.missedCalls) api.post("/api/calls/seen").then(() => qc.invalidateQueries({ queryKey: ["status"] }));
+    if (status?.missedCalls) api.post("/api/calls/seen").then(() => qc.invalidateQueries({ queryKey: ["status"] })).catch(() => {});
   }, [status?.missedCalls, qc]);
 
   return (

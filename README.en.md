@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-**Smart 4G/5G Cellular Voice Gateway & SMS Hub (v1.4.2)**  
+**Smart 4G/5G Cellular Voice Gateway & SMS Hub (v1.4.3)**  
 Built in Go with an embedded React Web UI and SQLite: native SIP VoIP PBX, auto-connected browser call audio, iOS direct/cloud-relay dual mode, SGP.22 eSIM management, realtime AI call answering, privacy-first LLM SMS classification, RBAC multi-user accounts, and multi-channel notifications.
 
 ---
@@ -17,6 +17,16 @@ Built in Go with an embedded React Web UI and SQLite: native SIP VoIP PBX, auto-
 - **🔔 Multi-Channel Notifications**: Pushes filtered SMS, incoming/missed calls, AI summaries, and urgent call alerts to WeCom, Feishu (Lark), DingTalk, and Telegram Bot.
 - **👥 Multi-User RBAC**: Default admin account (`admin` / `admin`) with full permissions, plus sub-accounts with per-device/SIM and per-module access control.
 - **⚡ Driverless `libusb` Direct Access**: Talks directly to `/dev/bus/usb` without kernel `option.ko` serial drivers (ideal for Synology DSM 7.x), with auto-reconnect and self-signed HTTPS.
+
+---
+
+## 📲 iOS Companion App
+
+Works with your self-hosted SimCallHub server via **free direct connection** (LAN / public HTTPS) or **cloud relay mode**, letting you manage SMS, handle calls and play recordings, inspect SIM/signal status, and switch eSIM profiles from your iPhone.
+
+- **App Store**: [https://apps.apple.com/app/id6838159599](https://apps.apple.com/app/id6838159599)
+
+<img src="docs/images/simcallhub_appstore_qr.png" alt="SimCallHub App Store QR Code" width="180" />
 
 ---
 
@@ -41,7 +51,7 @@ version: '3.8'
 
 services:
   simcallhub:
-    image: simcallhub:v1.4.2
+    image: simcallhub:v1.4.3
     container_name: simcallhub
     restart: unless-stopped
     privileged: true

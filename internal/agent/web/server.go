@@ -220,6 +220,9 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Permissions-Policy", "microphone=(self), camera=(), geolocation=()")
 		h.Set("Cache-Control", "no-store")
+		if r.TLS != nil {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -376,7 +379,7 @@ func (s *Server) authenticated(w http.ResponseWriter, r *http.Request) (store.Us
 	return u, true, nil
 }
 
-// bearerToken extracts an API Bearer token from Authorization header (or ?token= for GET/WebSocket).
+// bearerToken extracts an API Bearer token from Authorization header (or ?token= for WebSocket upgrades).
 func bearerToken(r *http.Request) string {
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
@@ -384,7 +387,7 @@ func bearerToken(r *http.Request) string {
 			return tok
 		}
 	}
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodGet && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		if tok := strings.TrimSpace(r.URL.Query().Get("token")); tok != "" {
 			return tok
 		}

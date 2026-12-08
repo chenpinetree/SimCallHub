@@ -499,6 +499,41 @@ func toEventJSON(events []store.Event) []eventJSON {
 // and the count per level.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	allowed := currentUser(r).AllowedDeviceFilter()
+	var hiddenPrefixes []string
+	if allowed != nil {
+		allowSet := make(map[string]bool, len(allowed))
+		for _, id := range allowed {
+			allowSet[id] = true
+		}
+		if devs, err := s.Store.Devices(r.Context()); err == nil {
+			for _, d := range devs {
+				if !allowSet[d.ID] && d.Name != "" {
+					hiddenPrefixes = append(hiddenPrefixes, "【"+d.Name+"】")
+				}
+			}
+		}
+	}
+	filterEvents := func(in []store.Event) []store.Event {
+		if len(hiddenPrefixes) == 0 {
+			return in
+		}
+		out := make([]store.Event, 0, len(in))
+		for _, e := range in {
+			hide := false
+			for _, p := range hiddenPrefixes {
+				if strings.HasPrefix(e.Text, p) {
+					hide = true
+					break
+				}
+			}
+			if !hide {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+
 	if q.Get("page") == "" {
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		if limit <= 0 || limit > 500 {
@@ -509,7 +544,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			s.serverError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, toEventJSON(events))
+		writeJSON(w, http.StatusOK, toEventJSON(filterEvents(events)))
 		return
 	}
 	page, size := pageParams(r)
@@ -523,7 +558,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": toEventJSON(events), "total": total, "page": page, "pageSize": size, "counts": counts})
+	writeJSON(w, http.StatusOK, map[string]any{"items": toEventJSON(filterEvents(events)), "total": total, "page": page, "pageSize": size, "counts": counts})
 }
 
 // stream pushes change notifications as server-sent events; the UI refetches

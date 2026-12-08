@@ -19,7 +19,7 @@ import {
   Volume2,
 } from "lucide-react";
 import { api, type AssistantConfig, type AssistantSettings, type VoicemailConfig, type VoicemailItem } from "../lib/api";
-import { Alert, Badge, Button, Card, CardBody, CardHeader, Collapsible, Field, Input, Segmented, Select, Spinner, Switch, Textarea, useToast } from "./ui";
+import { Alert, Badge, Button, Card, CardBody, CardHeader, Collapsible, ConfirmModal, Field, Input, Segmented, Select, Spinner, Switch, Textarea, useToast } from "./ui";
 
 // Realtime speech models on Volcano Engine and Model Studio.
 const models = [
@@ -152,7 +152,7 @@ export function AssistantSection() {
   const [mode, setMode] = useState<EndpointMode>("auto");
   const [workspace, setWorkspace] = useState("");
   const [customModel, setCustomModel] = useState(false);
-  const [busy, setBusy] = useState<"save" | "test" | "generate" | null>(null);
+  const [busy, setBusy] = useState<"save" | "test" | "generate" | "delete" | null>(null);
   const [replacingId, setReplacingId] = useState<string | null>(null);
   const [newClipName, setNewClipName] = useState("");
   const [playingId, setPlayingId] = useState<string | null>(null);
@@ -348,11 +348,14 @@ export function AssistantSection() {
     }
   };
 
+  const [deleteVmTarget, setDeleteVmTarget] = useState<VoicemailItem | null>(null);
+
   const deleteVoicemailItem = async (item: VoicemailItem) => {
     if (playingId === item.id && audioRef.current) {
       audioRef.current.pause();
       setPlayingId(null);
     }
+    setBusy("delete");
     try {
       const next = await api.del<AssistantSettings>(`/api/settings/assistant/voicemail/${encodeURIComponent(item.id)}`);
       qc.setQueryData(["assistant"], next);
@@ -361,9 +364,12 @@ export function AssistantSection() {
         items: nextVm.items,
         activeId: nextVm.activeId,
       });
+      setDeleteVmTarget(null);
       toast.ok(`已删除「${item.name}」`);
     } catch (e) {
       toast.error((e as Error).message);
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -375,7 +381,8 @@ export function AssistantSection() {
 
   const persistItemName = async (item: VoicemailItem) => {
     const trimmed = item.name.trim();
-    if (!trimmed) return;
+    const savedName = data?.voicemail.items.find((it) => it.id === item.id)?.name?.trim() ?? "";
+    if (!trimmed || trimmed === savedName) return;
     try {
       const next = await api.patch<AssistantSettings>(`/api/settings/assistant/voicemail/${encodeURIComponent(item.id)}`, {
         name: trimmed,
@@ -865,7 +872,7 @@ export function AssistantSection() {
                             variant="danger"
                             icon={Trash2}
                             disabled={busy !== null}
-                            onClick={() => deleteVoicemailItem(item)}
+                            onClick={() => setDeleteVmTarget(item)}
                           >
                             删除
                           </Button>
@@ -899,6 +906,17 @@ export function AssistantSection() {
           </div>
         </CardBody>
       </Card>
+
+      <ConfirmModal
+        open={!!deleteVmTarget}
+        title={`确定删除语音留言「${deleteVmTarget?.name ?? ""}」？`}
+        description="删除后该条语音文件将被永久移除，无法恢复。"
+        confirmLabel="确定删除"
+        danger
+        loading={busy === "delete"}
+        onConfirm={() => deleteVmTarget && deleteVoicemailItem(deleteVmTarget)}
+        onClose={() => setDeleteVmTarget(null)}
+      />
     </div>
   );
 }

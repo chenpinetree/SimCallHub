@@ -150,6 +150,10 @@ func (s *Server) testClassifier(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg.Enabled = true
+	if err := validateOutboundURL(r.Context(), cfg.BaseURL); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
 	if err := cfg.Validate(); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -190,7 +194,9 @@ func (s *Server) previewClassifier(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cfg.Enabled = true
-		if err := cfg.Validate(); err != nil {
+		if err := validateOutboundURL(r.Context(), cfg.BaseURL); err != nil {
+			out["modelError"] = err.Error()
+		} else if err := cfg.Validate(); err != nil {
 			out["modelError"] = err.Error()
 		} else {
 			result, call, err := s.Client.Classify(r.Context(), cfg, classify.RedactSender(req.Sender), redacted)
@@ -268,7 +274,7 @@ func (s *Server) messageClassification(w http.ResponseWriter, r *http.Request) {
 func (s *Server) classifyLogs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page, size := pageParams(r)
-	logs, total, err := s.Store.RecentClassifyLogs(r.Context(), q.Get("source"), q.Get("failed") == "1", size, (page-1)*size)
+	logs, total, err := s.Store.RecentClassifyLogsFor(r.Context(), q.Get("source"), q.Get("failed") == "1", currentUser(r).AllowedDeviceFilter(), size, (page-1)*size)
 	if err != nil {
 		s.serverError(w, err)
 		return

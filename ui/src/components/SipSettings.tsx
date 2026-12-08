@@ -53,9 +53,10 @@ export function SipSection() {
   const [extensions, setExtensions] = useState<SipExtensionConfig[]>([]);
   const [ringTimeout, setRingTimeout] = useState(20);
   const [showPassMap, setShowPassMap] = useState<Record<number, boolean>>({});
+  const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
-    if (sip) {
+    if (sip && !dirty) {
       setRingTimeout(typeof sip.ring_timeout === "number" ? sip.ring_timeout : 20);
       if (sip.extensions && sip.extensions.length > 0) {
         setExtensions(sip.extensions);
@@ -71,13 +72,14 @@ export function SipSection() {
         ]);
       }
     }
-  }, [sip]);
+  }, [sip, dirty]);
 
   const mutation = useMutation({
     mutationFn: (data: { extensions: SipExtensionConfig[]; ring_timeout: number; username: string; password: string }) =>
       api.put<SipSettings>("/api/settings/sip", data),
     onSuccess: (updated) => {
       toast.ok("SIP 多分机与设备绑定配置已保存并生效");
+      setDirty(false);
       qc.setQueryData(["sip-settings"], updated);
     },
     onError: (err: Error) => {
@@ -85,14 +87,15 @@ export function SipSection() {
     },
   });
 
-  // 获取当前访问的局域网 IP
+  // 获取当前访问的局域网 IP 与服务端监听端口
   const currentHost = typeof window !== "undefined" ? window.location.hostname : "127.0.0.1";
-  const sipPort = "5060";
+  const sipPort = sip?.listen_addr?.includes(":") ? sip.listen_addr.split(":").pop() || "5060" : "5060";
   const clients = sip?.clients ?? [];
   const hasOnlineClient = clients.length > 0;
 
   // 添加分机
   const handleAddExtension = () => {
+    setDirty(true);
     const existingNums = extensions.map((e) => parseInt(e.username, 10)).filter((n) => !isNaN(n));
     const nextNum = existingNums.length > 0 ? Math.max(...existingNums) + 1 : 1001;
     const randomPass = Math.random().toString().slice(2, 10);
@@ -114,6 +117,7 @@ export function SipSection() {
       toast.error("当前未检测到在线 4G 模组设备");
       return;
     }
+    setDirty(true);
     const newExts: SipExtensionConfig[] = devices.map((d, idx) => {
       const extNum = (1001 + idx).toString();
       const op = d.modem.operator ? ` (${d.modem.operator})` : "";
@@ -130,6 +134,7 @@ export function SipSection() {
   };
 
   const handleUpdateExt = (idx: number, field: keyof SipExtensionConfig, val: string) => {
+    setDirty(true);
     setExtensions((prev) => {
       const next = [...prev];
       next[idx] = { ...next[idx], [field]: val };
@@ -142,6 +147,7 @@ export function SipSection() {
       toast.error("至少需要保留一个分机账号");
       return;
     }
+    setDirty(true);
     setExtensions((prev) => prev.filter((_, i) => i !== idx));
   };
 
@@ -272,7 +278,7 @@ export function SipSection() {
               return (
                 <div
                   key={ext.id || idx}
-                  className="rounded-xl border bg-panel-2/60 p-4 transition-all hover:border-line-strong"
+                  className="rounded-xl border border-line bg-panel-2/60 p-4 transition-all hover:border-line-strong"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-line">
                     <div className="flex items-center gap-2">
@@ -299,7 +305,7 @@ export function SipSection() {
                           variant="ghost"
                           icon={Trash2}
                           onClick={() => handleRemoveExt(idx)}
-                          className="text-danger hover:text-danger hover:bg-danger/10"
+                          className="text-bad hover:text-bad hover:bg-bad/10"
                         >
                           删除
                         </Button>
@@ -391,8 +397,8 @@ export function SipSection() {
               <div className="flex items-center gap-3">
                 <Select
                   value={ringTimeout.toString()}
-                  onChange={(e) => setRingTimeout(Number(e.target.value))}
-                  className="w-72"
+                  onChange={(e) => { setDirty(true); setRingTimeout(Number(e.target.value)); }}
+                  className="w-full sm:w-72"
                 >
                   <option value="0">⚡ 立即自动切入 AI 接听助手</option>
                   <option value="10">10 秒</option>
@@ -486,7 +492,7 @@ export function SipSection() {
                   已启用多分机隔离：每张卡独占分机号，呼出呼入自动精准路由
                 </p>
               </div>
-              <Badge tone="ok">已就绪</Badge>
+              {sip?.enabled !== false ? <Badge tone="ok">已就绪</Badge> : <Badge tone="warn">未启用</Badge>}
             </div>
           </div>
         </CardBody>
@@ -497,7 +503,6 @@ export function SipSection() {
         icon={HelpCircle}
         title="手机与电脑 SIP 客户端配置指引"
         subtitle="手机端推荐使用免费的 Zoiper 或支持推送的 Groundwire；电脑端推荐 MicroSIP"
-        defaultOpen
       >
         <div className="space-y-6 p-5 text-sm leading-relaxed">
           {/* 手机端 Zoiper 配置指引 */}
@@ -544,43 +549,45 @@ export function SipSection() {
                 <span className="flex size-5 items-center justify-center rounded-full bg-accent/20 text-accent text-xs font-semibold">2</span>
                 <span>填入基本连接参数：</span>
               </p>
-              <div className="ml-7 divide-y divide-line rounded-xl bg-panel-solid ring-1 ring-line text-xs overflow-hidden">
-                <div className="flex items-center justify-between p-2.5">
-                  <span className="text-muted w-44 shrink-0 font-medium">Account name</span>
-                  <span className="text-fg flex-1 font-mono">账号别名，随便填，方便自己识别（如 SIM1-1001）</span>
+              <div className="sm:ml-7 divide-y divide-line rounded-xl bg-panel-solid ring-1 ring-line text-xs overflow-hidden">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2.5">
+                  <span className="text-muted sm:w-44 shrink-0 font-medium">Account name</span>
+                  <span className="text-fg flex-1 font-mono break-words">账号别名，随便填，方便自己识别（如 SIM1-1001）</span>
                 </div>
-                <div className="flex items-center justify-between p-2.5 bg-accent/5">
-                  <span className="text-muted w-44 shrink-0 font-medium text-fg">Domain</span>
-                  <span className="text-accent font-mono font-semibold flex-1">{currentHost}:{sipPort}</span>
-                  <CopyButton text={`${currentHost}:${sipPort}`} label="复制" size="sm" />
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2.5 bg-accent/5">
+                  <span className="text-muted sm:w-44 shrink-0 font-medium text-fg">Domain</span>
+                  <div className="flex items-center justify-between gap-2 flex-1 min-w-0">
+                    <span className="text-accent font-mono font-semibold truncate">{currentHost}:{sipPort}</span>
+                    <CopyButton text={`${currentHost}:${sipPort}`} label="复制" size="sm" />
+                  </div>
                 </div>
-                <div className="flex items-center justify-between p-2.5">
-                  <span className="text-muted w-44 shrink-0 font-medium text-fg">User name</span>
-                  <span className="text-fg flex-1 font-mono">填写 分机用户名 (User)（如上方列表中的分机号）</span>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2.5">
+                  <span className="text-muted sm:w-44 shrink-0 font-medium text-fg">User name</span>
+                  <span className="text-fg flex-1 font-mono break-words">填写 分机用户名 (User)（如上方列表中的分机号）</span>
                 </div>
-                <div className="flex items-center justify-between p-2.5">
-                  <span className="text-muted w-44 shrink-0 font-medium text-fg">Password</span>
-                  <span className="text-fg flex-1 font-mono">填写 分机密码 (Password)</span>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2.5">
+                  <span className="text-muted sm:w-44 shrink-0 font-medium text-fg">Password</span>
+                  <span className="text-fg flex-1 font-mono break-words">填写 分机密码 (Password)</span>
                 </div>
-                <div className="flex items-center justify-between p-2.5">
-                  <span className="text-muted w-44 shrink-0">Caller ID</span>
-                  <span className="text-fg flex-1 font-mono">与 User name 保持一致</span>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2.5">
+                  <span className="text-muted sm:w-44 shrink-0">Caller ID</span>
+                  <span className="text-fg flex-1 font-mono break-words">与 User name 保持一致</span>
                 </div>
-                <div className="flex items-center justify-between p-2.5">
-                  <span className="text-muted w-44 shrink-0">Auth Username</span>
-                  <span className="text-subtle flex-1 font-mono">留空，默认会跟随上面的 User name</span>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2.5">
+                  <span className="text-muted sm:w-44 shrink-0">Auth Username</span>
+                  <span className="text-subtle flex-1 font-mono break-words">留空，默认会跟随上面的 User name</span>
                 </div>
-                <div className="flex items-center justify-between p-2.5">
-                  <span className="text-muted w-44 shrink-0">Use Outbound Proxy</span>
-                  <span className="text-muted flex-1 font-mono">保持关闭（灰色关闭状态）</span>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2.5">
+                  <span className="text-muted sm:w-44 shrink-0">Use Outbound Proxy</span>
+                  <span className="text-muted flex-1 font-mono break-words">保持关闭（灰色关闭状态）</span>
                 </div>
-                <div className="flex items-center justify-between p-2.5">
-                  <span className="text-muted w-44 shrink-0">Outbound Proxy</span>
-                  <span className="text-subtle flex-1 font-mono">留空无需填写</span>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2.5">
+                  <span className="text-muted sm:w-44 shrink-0">Outbound Proxy</span>
+                  <span className="text-subtle flex-1 font-mono break-words">留空无需填写</span>
                 </div>
-                <div className="flex items-center justify-between p-2.5">
-                  <span className="text-muted w-44 shrink-0">Enable video FMTP</span>
-                  <span className="text-muted flex-1 font-mono">保持默认即可</span>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 p-2.5">
+                  <span className="text-muted sm:w-44 shrink-0">Enable video FMTP</span>
+                  <span className="text-muted flex-1 font-mono break-words">保持默认即可</span>
                 </div>
               </div>
             </div>

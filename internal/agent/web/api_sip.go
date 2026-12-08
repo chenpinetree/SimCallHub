@@ -35,8 +35,7 @@ func (s *Server) getSIP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) putSIP(w http.ResponseWriter, r *http.Request) {
 	var req sipUpdateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "请求参数格式无效")
+	if !decode(w, r, &req) {
 		return
 	}
 

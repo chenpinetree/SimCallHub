@@ -64,6 +64,7 @@ type Server struct {
 	sessMu   sync.Mutex
 
 	nextRTPPort int
+	usedRTP     map[int]bool
 	rtpMu       sync.Mutex
 
 	ctx    context.Context
@@ -117,6 +118,7 @@ func NewServer(cfg Config, devices *service.Manager, log *slog.Logger) *Server {
 		log:         log,
 		sessions:    make(map[string]*CallSession),
 		nextRTPPort: cfg.RTPPortStart,
+		usedRTP:     make(map[int]bool),
 	}
 }
 
@@ -240,12 +242,36 @@ func (s *Server) Stop() {
 func (s *Server) allocRTPPort() int {
 	s.rtpMu.Lock()
 	defer s.rtpMu.Unlock()
+	span := (s.cfg.RTPPortEnd - s.cfg.RTPPortStart) / 2
+	if span < 1 {
+		span = 1
+	}
+	for i := 0; i < span; i++ {
+		port := s.nextRTPPort
+		s.nextRTPPort += 2
+		if s.nextRTPPort >= s.cfg.RTPPortEnd {
+			s.nextRTPPort = s.cfg.RTPPortStart
+		}
+		if !s.usedRTP[port] {
+			s.usedRTP[port] = true
+			return port
+		}
+	}
 	port := s.nextRTPPort
 	s.nextRTPPort += 2
 	if s.nextRTPPort >= s.cfg.RTPPortEnd {
 		s.nextRTPPort = s.cfg.RTPPortStart
 	}
 	return port
+}
+
+func (s *Server) releaseRTPPort(port int) {
+	if port <= 0 {
+		return
+	}
+	s.rtpMu.Lock()
+	delete(s.usedRTP, port)
+	s.rtpMu.Unlock()
 }
 
 func (s *Server) publicIP(remote net.IP) string {
@@ -469,6 +495,7 @@ func (s *Server) handleInvite(req *SIPMessage, from *net.UDPAddr) {
 	rtpPort := s.allocRTPPort()
 	rtpStream, err := NewRTPStream("0.0.0.0", rtpPort)
 	if err != nil {
+		s.releaseRTPPort(rtpPort)
 		s.replySimple(req, from, 500, "Failed to allocate RTP port")
 		return
 	}
@@ -479,6 +506,7 @@ func (s *Server) handleInvite(req *SIPMessage, from *net.UDPAddr) {
 	sess.RemoteUser = callerUser
 	sess.ClientAddr = from
 	sess.RTPStream = rtpStream
+	sess.onClose = func() { s.releaseRTPPort(rtpPort) }
 	sess.FromHeader = req.GetHeader("From")
 	sess.ToHeader = req.GetHeader("To")
 	sess.ViaHeader = req.GetHeader("Via")
@@ -532,7 +560,10 @@ func (s *Server) handleInvite(req *SIPMessage, from *net.UDPAddr) {
 		localIP := s.publicIP(from.IP)
 		sdpBody := GenerateSDP(localIP, rtpPort)
 		toTag := ";tag=" + hex.EncodeToString(randomBytes(4))
-		sess.ToHeader = req.GetHeader("To") + toTag
+		toHeader := req.GetHeader("To") + toTag
+		sess.mu.Lock()
+		sess.ToHeader = toHeader
+		sess.mu.Unlock()
 
 		okResp := &SIPMessage{
 			IsResponse:   true,
@@ -541,7 +572,7 @@ func (s *Server) handleInvite(req *SIPMessage, from *net.UDPAddr) {
 			Headers: map[string]string{
 				"Via":            req.GetHeader("Via"),
 				"From":           req.GetHeader("From"),
-				"To":             sess.ToHeader,
+				"To":             toHeader,
 				"Call-ID":        callID,
 				"CSeq":           req.GetHeader("CSeq"),
 				"Contact":        fmt.Sprintf("<sip:%s@%s:%d>", cfg.Username, localIP, addrPort(s.conn.LocalAddr())),
@@ -620,11 +651,18 @@ func (s *Server) localPort() int {
 
 func (s *Server) cancelTargets(sess *CallSession, exceptAddr string) {
 	cfg := s.configSnapshot()
-	for _, t := range sess.Targets {
+	sess.mu.Lock()
+	fromHdr := sess.FromHeader
+	targets := append([]*InviteTarget(nil), sess.Targets...)
+	sess.mu.Unlock()
+	for _, t := range targets {
 		if exceptAddr != "" && t.Addr.String() == exceptAddr {
 			continue
 		}
-		if t.Rejected {
+		sess.mu.Lock()
+		rejected := t.Rejected
+		sess.mu.Unlock()
+		if rejected {
 			continue
 		}
 		cancelMsg := &SIPMessage{
@@ -633,7 +671,7 @@ func (s *Server) cancelTargets(sess *CallSession, exceptAddr string) {
 			URI:        fmt.Sprintf("sip:%s@%s", t.Username, t.Addr.String()),
 			Headers: map[string]string{
 				"Via":     fmt.Sprintf("SIP/2.0/UDP %s:%d;branch=%s;rport", s.publicIP(t.Addr.IP), s.localPort(), t.Branch),
-				"From":    sess.FromHeader,
+				"From":    fromHdr,
 				"To":      fmt.Sprintf("<sip:%s@%s>", t.Username, cfg.Domain),
 				"Call-ID": sess.CallID,
 				"CSeq":    "100 CANCEL",
@@ -644,24 +682,29 @@ func (s *Server) cancelTargets(sess *CallSession, exceptAddr string) {
 }
 
 func (s *Server) sendBye(sess *CallSession) {
-	if sess.ClientAddr == nil {
+	sess.mu.Lock()
+	clientAddr := sess.ClientAddr
+	user := sess.RemoteUser
+	fromHdr, toHdr := sess.FromHeader, sess.ToHeader
+	dir := sess.Direction
+	sess.mu.Unlock()
+
+	if clientAddr == nil {
 		return
 	}
 	cfg := s.configSnapshot()
-	localIP := s.publicIP(sess.ClientAddr.IP)
-	user := sess.RemoteUser
+	localIP := s.publicIP(clientAddr.IP)
 	if user == "" {
 		user = cfg.Username
 	}
-	fromHdr, toHdr := sess.FromHeader, sess.ToHeader
-	if sess.Direction == DirectionOutbound {
+	if dir == DirectionOutbound {
 		// In outbound calls, server was the UAS (To), client was UAC (From).
-		fromHdr, toHdr = sess.ToHeader, sess.FromHeader
+		fromHdr, toHdr = toHdr, fromHdr
 	}
 	bye := &SIPMessage{
 		IsResponse: false,
 		Method:     "BYE",
-		URI:        fmt.Sprintf("sip:%s@%s", user, sess.ClientAddr.String()),
+		URI:        fmt.Sprintf("sip:%s@%s", user, clientAddr.String()),
 		Headers: map[string]string{
 			"Via":     fmt.Sprintf("SIP/2.0/UDP %s:%d;branch=z9hG4bK%s;rport", localIP, s.localPort(), hex.EncodeToString(randomBytes(6))),
 			"From":    fromHdr,
@@ -724,12 +767,17 @@ func (s *Server) handleResponse(resp *SIPMessage, from *net.UDPAddr) {
 		// Parse SDP answer from extension
 		sdpInfo, err := ParseSDP(string(resp.Body))
 		remoteIP := net.ParseIP(sdpInfo.IP)
-		if err == nil && remoteIP != nil && sdpInfo.Port > 0 && sess.RTPStream != nil {
+		sess.mu.Lock()
+		rtpStream := sess.RTPStream
+		sess.mu.Unlock()
+		if err == nil && remoteIP != nil && sdpInfo.Port > 0 && rtpStream != nil {
+			sess.mu.Lock()
 			sess.ClientAddr = from
 			sess.RemoteUser = remoteUser
 			sess.FromHeader = resp.GetHeader("From")
 			sess.ToHeader = resp.GetHeader("To")
-			sess.SetCodec(sdpInfo.PayloadType)
+			sess.Codec = sdpInfo.PayloadType
+			sess.mu.Unlock()
 			remoteRTP := &net.UDPAddr{IP: remoteIP, Port: sdpInfo.Port}
 
 			// Answer the cellular modem
@@ -741,11 +789,12 @@ func (s *Server) handleResponse(resp *SIPMessage, from *net.UDPAddr) {
 				}()
 			}
 
-			sess.StartAudioBridge(sess.RTPStream, remoteRTP)
+			sess.StartAudioBridge(rtpStream, remoteRTP)
 		}
 	case resp.StatusCode >= 400:
 		s.log.Info("sip extension rejected or failed call", "code", resp.StatusCode, "call_id", callID, "client", from.String())
 		allRejected := true
+		sess.mu.Lock()
 		for _, t := range sess.Targets {
 			if t.Addr.String() == from.String() {
 				t.Rejected = true
@@ -754,6 +803,7 @@ func (s *Server) handleResponse(resp *SIPMessage, from *net.UDPAddr) {
 				allRejected = false
 			}
 		}
+		sess.mu.Unlock()
 		if allRejected {
 			sess.Close()
 			s.sessMu.Lock()
@@ -779,7 +829,9 @@ func (s *Server) NotifyCallEvent(event service.CallEvent) {
 		s.sessMu.Lock()
 		var toCancel []*CallSession
 		for id, sess := range s.sessions {
-			if sess.Direction == DirectionInbound && !sess.IsActive() {
+			sameDev := sess.ModemSvc == nil || sess.ModemSvc.DeviceID() == event.Record.DeviceID
+			sameCall := sess.RecordID == 0 || event.Record.ID == 0 || sess.RecordID == event.Record.ID
+			if sess.Direction == DirectionInbound && !sess.IsActive() && sameDev && sameCall {
 				toCancel = append(toCancel, sess)
 				delete(s.sessions, id)
 			}
@@ -790,11 +842,13 @@ func (s *Server) NotifyCallEvent(event service.CallEvent) {
 			sess.Close()
 		}
 	case service.CallEventEnded:
-		// Cellular side hung up or rejected: send BYE to active SIP sessions for this device.
+		// Cellular side hung up or rejected: send BYE to active SIP sessions for this call/device.
 		s.sessMu.Lock()
 		var toEnd []*CallSession
 		for id, sess := range s.sessions {
-			if sess.ModemSvc == nil || sess.ModemSvc.DeviceID() == event.Record.DeviceID {
+			sameDev := sess.ModemSvc == nil || sess.ModemSvc.DeviceID() == event.Record.DeviceID
+			sameCall := sess.RecordID == 0 || event.Record.ID == 0 || sess.RecordID == event.Record.ID
+			if sameDev && sameCall {
 				toEnd = append(toEnd, sess)
 				delete(s.sessions, id)
 			}
@@ -856,13 +910,16 @@ func (s *Server) ringExtensions(event service.CallEvent) {
 	rtpPort := s.allocRTPPort()
 	rtpStream, err := NewRTPStream("0.0.0.0", rtpPort)
 	if err != nil {
+		s.releaseRTPPort(rtpPort)
 		s.log.Error("failed to allocate RTP stream for inbound call", "error", err)
 		return
 	}
 
 	sess := NewCallSession(callID, DirectionInbound, modem, s.log)
+	sess.RecordID = event.Record.ID
 	sess.CallerNum = caller
 	sess.RTPStream = rtpStream
+	sess.onClose = func() { s.releaseRTPPort(rtpPort) }
 	sess.FromHeader = fmt.Sprintf(`"%s" <sip:%s@%s>;tag=%s`, caller, caller, cfg.Domain, hex.EncodeToString(randomBytes(4)))
 
 	// Filter active extensions: only ring those that match this modem DeviceID or have no specific binding

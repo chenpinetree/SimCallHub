@@ -280,7 +280,7 @@ function Thread({ deviceId, peer, status, multi, onBack }: { deviceId: string; p
       qc.invalidateQueries({ queryKey: ["thread", deviceId, peer] });
       qc.invalidateQueries({ queryKey: ["conversations"] });
       qc.invalidateQueries({ queryKey: ["status"] });
-    });
+    }).catch(() => {});
   }, [unread, deviceId, peer, qc]);
 
   // Keep the view pinned to the newest message unless the user scrolled up.
@@ -308,7 +308,7 @@ function Thread({ deviceId, peer, status, multi, onBack }: { deviceId: string; p
   const [adding, setAdding] = useState(false);
 
   return (
-    <Card className="animate-in flex h-[calc(100vh-10.5rem)] min-h-[480px] flex-col">
+    <Card className="animate-in flex h-[calc(100dvh-10.5rem)] min-h-[480px] flex-col">
       <div className="flex items-center gap-3 border-b border-line px-4 py-3">
         <IconButton icon={ArrowLeft} label="返回会话列表" onClick={onBack} className="lg:hidden" />
         <div className="min-w-0 flex-1">
@@ -580,7 +580,7 @@ function BubbleMenu({ m, open, setOpen, align }: { m: Message; open: boolean; se
   };
   return (
     <div className="mb-6 shrink-0">
-      <IconButton ref={anchor} icon={MoreHorizontal} label="更多操作" onClick={() => setOpen(!open)} className={clsx("size-7 opacity-0 transition group-hover:opacity-100 focus:opacity-100", open && "opacity-100")} />
+      <IconButton ref={anchor} icon={MoreHorizontal} label="更多操作" onClick={() => setOpen(!open)} className={clsx("size-7 sm:opacity-0 transition sm:group-hover:opacity-100 focus:opacity-100", open && "opacity-100")} />
       <Popover anchor={anchor} open={open} onClose={close} width={260} align={align === "right" ? "end" : "start"}>
         <div className="space-y-1">
           {!m.binary && (

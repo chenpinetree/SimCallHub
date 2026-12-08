@@ -107,8 +107,12 @@ func (c *AssistantCall) Done() <-chan struct{} { return c.done }
 func (c *AssistantCall) Play(pcm []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.out)+len(pcm) > maxAssistantAudio {
+	avail := maxAssistantAudio - len(c.out)
+	if avail <= 1 {
 		return
+	}
+	if len(pcm) > avail {
+		pcm = pcm[:avail&^1]
 	}
 	c.out = append(c.out, pcm...)
 	c.complete = false

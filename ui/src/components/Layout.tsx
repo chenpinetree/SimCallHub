@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { BookUser, Cpu, LayoutDashboard, LogOut, MessageSquareText, Monitor, Moon, Phone, ScrollText, Settings, Shield, Sparkles, Sun, User, Wand2 } from "lucide-react";
+import { AlertTriangle, BookUser, Cpu, LayoutDashboard, LogOut, MessageSquareText, Monitor, Moon, Phone, ScrollText, Settings, Shield, Sparkles, Sun, User, Wand2 } from "lucide-react";
 import { NavLink, Outlet } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, type PermissionKey } from "../lib/api";
@@ -168,6 +168,21 @@ export function Layout({ live }: { live: boolean }) {
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 pt-5 pb-28 sm:px-6 lg:pb-10">
+          {session?.defaultPasswordWarning && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-warn/30 bg-warn/10 px-4 py-2.5 text-xs text-fg">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="size-4 shrink-0 text-warn" />
+                <span>
+                  当前仍在使用默认管理员密码（<code className="font-mono font-semibold">admin / admin</code>），建议立即前往修改以保障设备安全。
+                </span>
+              </div>
+              {hasAnySettingsPerm(session) && (
+                <NavLink to="/settings" className="font-medium text-accent hover:underline">
+                  前往用户管理修改 →
+                </NavLink>
+              )}
+            </div>
+          )}
           <Outlet />
         </main>
       </div>

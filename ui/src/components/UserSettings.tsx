@@ -179,6 +179,7 @@ export function UserSettingsSection() {
     onError: (e: Error) => toast.error(e.message),
   });
 
+  const [disableTarget, setDisableTarget] = useState<UserAccount | null>(null);
   const toggleSubDisabled = useMutation({
     mutationFn: (u: UserAccount) =>
       api.put<UserAccount>(`/api/users/${encodeURIComponent(u.username)}`, {
@@ -186,6 +187,7 @@ export function UserSettingsSection() {
       }),
     onSuccess: (updated) => {
       toast.ok(updated.disabled ? `已停用子账号 ${updated.username}` : `已启用子账号 ${updated.username}`);
+      setDisableTarget(null);
       refreshAll();
     },
     onError: (e: Error) => toast.error(e.message),
@@ -603,8 +605,8 @@ export function UserSettingsSection() {
                         size="sm"
                         variant="ghost"
                         icon={u.disabled ? UserCheck : UserX}
-                        loading={toggleSubDisabled.isPending}
-                        onClick={() => toggleSubDisabled.mutate(u)}
+                        loading={toggleSubDisabled.isPending && toggleSubDisabled.variables?.username === u.username}
+                        onClick={() => (u.disabled ? toggleSubDisabled.mutate(u) : setDisableTarget(u))}
                       >
                         {u.disabled ? "启用" : "停用"}
                       </Button>
@@ -632,6 +634,17 @@ export function UserSettingsSection() {
           </p>
         </CardBody>
       </Card>
+
+      <ConfirmModal
+        open={!!disableTarget}
+        title={`确定停用子账号「${disableTarget?.username ?? ""}」？`}
+        description="停用后该子账号在所有设备上的登录会话将立即失效，后续可随时重新启用。"
+        confirmLabel="确定停用"
+        danger
+        loading={toggleSubDisabled.isPending}
+        onConfirm={() => disableTarget && toggleSubDisabled.mutate(disableTarget)}
+        onClose={() => setDisableTarget(null)}
+      />
 
       <ConfirmModal
         open={!!deleteTarget}

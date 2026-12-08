@@ -14,18 +14,27 @@ export function MicCheck({ bare }: { bare?: boolean }) {
   const [peak, setPeak] = useState(0);
   const [error, setError] = useState("");
   const stop = useRef<() => void>(() => {});
+  const mountedRef = useRef(true);
+  const pickTimerRef = useRef<number | null>(null);
 
   const refresh = async () => {
     try {
       const all = await navigator.mediaDevices.enumerateDevices();
-      setInputs(all.filter((d) => d.kind === "audioinput"));
+      if (mountedRef.current) {
+        setInputs(all.filter((d) => d.kind === "audioinput"));
+      }
     } catch {
-      setInputs([]);
+      if (mountedRef.current) setInputs([]);
     }
   };
   useEffect(() => {
+    mountedRef.current = true;
     refresh();
-    return () => stop.current();
+    return () => {
+      mountedRef.current = false;
+      if (pickTimerRef.current !== null) window.clearTimeout(pickTimerRef.current);
+      stop.current();
+    };
   }, []);
 
   const start = async () => {
@@ -38,6 +47,10 @@ export function MicCheck({ bare }: { bare?: boolean }) {
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: micConstraints() });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       // Labels are only readable after permission was granted.
       refresh();
       const ctx = new AudioContext();
@@ -72,7 +85,13 @@ export function MicCheck({ bare }: { bare?: boolean }) {
   const pick = (id: string) => {
     setChoice(id);
     setPreferredInput(id);
-    if (testing) setTimeout(start, 0);
+    if (testing) {
+      if (pickTimerRef.current !== null) window.clearTimeout(pickTimerRef.current);
+      pickTimerRef.current = window.setTimeout(() => {
+        pickTimerRef.current = null;
+        void start();
+      }, 0);
+    }
   };
 
   const silent = testing && peak < 0.002;

@@ -138,8 +138,20 @@ func (c *Channel) TransmitStoreData(ctx context.Context, tlvHex string) ([]byte,
 	return nil, 0, errors.New("empty store data payload")
 }
 
+const (
+	maxAPDURetry6C = 2
+	maxAPDULoop61  = 64
+)
+
 // Transmit transmits a raw APDU command through the logical channel and returns the response bytes.
 func (c *Channel) Transmit(ctx context.Context, apduHex string) ([]byte, uint16, error) {
+	return c.transmit(ctx, apduHex, 0)
+}
+
+func (c *Channel) transmit(ctx context.Context, apduHex string, depth int) ([]byte, uint16, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
 	apduHex = strings.TrimSpace(apduHex)
 	// In 3GPP TS 27.007 and Quectel modems (+CGLA=<sessionid>,<length>,<command>),
 	// <length> is an integer specifying the character count of <command>, not byte count.
@@ -179,15 +191,24 @@ func (c *Channel) Transmit(ctx context.Context, apduHex string) ([]byte, uint16,
 
 	// Handle 6Cxx (Wrong length Le): retry command with exact expected length sw2
 	if sw1 == 0x6C && len(apduHex) >= 10 {
+		if depth >= maxAPDURetry6C {
+			return payload, sw, fmt.Errorf("APDU 6Cxx retry limit exceeded (SW=%04X)", sw)
+		}
 		correctedAPDU := apduHex[:len(apduHex)-2] + fmt.Sprintf("%02X", sw2)
-		return c.Transmit(ctx, correctedAPDU)
+		return c.transmit(ctx, correctedAPDU, depth+1)
 	}
 
 	// Handle 61xx (GET RESPONSE): more data available from card (e.g. 61B5 -> 00C00000B5)
-	for sw1 == 0x61 {
+	for i := 0; sw1 == 0x61; i++ {
+		if i >= maxAPDULoop61 {
+			return payload, sw, fmt.Errorf("APDU 61xx GET RESPONSE loop exceeded %d iterations", maxAPDULoop61)
+		}
+		if err := ctx.Err(); err != nil {
+			return payload, sw, err
+		}
 		le := sw2
 		getRespAPDU := fmt.Sprintf("00C00000%02X", le)
-		morePayload, moreSW, err := c.Transmit(ctx, getRespAPDU)
+		morePayload, moreSW, err := c.transmit(ctx, getRespAPDU, 0)
 		if err != nil {
 			return payload, sw, err
 		}

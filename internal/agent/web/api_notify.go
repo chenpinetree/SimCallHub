@@ -309,6 +309,10 @@ func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg.Enabled = true
+	if err := validateOutboundURL(r.Context(), cfg.URL); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
 	if err := cfg.Validate(kind); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
