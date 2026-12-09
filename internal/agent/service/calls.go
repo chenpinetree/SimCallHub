@@ -158,7 +158,7 @@ type callState struct {
 
 // isCallURC reports result codes that mean a call changed.
 func isCallURC(urc string) bool {
-	for _, prefix := range []string{"RING", "+CRING:", "+CLIP:", "NO CARRIER", "BUSY", "NO ANSWER", "+CLCC:", `+QIND: "ccinfo"`} {
+	for _, prefix := range []string{"RING", "+CRING:", "+CLIP:", "NO CARRIER", "BUSY", "NO ANSWER", "+CLCC:", `+QIND: "ccinfo"`, "+CIEV:", "VOICE CALL: END"} {
 		if strings.HasPrefix(urc, prefix) {
 			return true
 		}
@@ -247,6 +247,7 @@ func (s *Service) updateCalls(ctx context.Context, m *modem.Modem) error {
 	}
 
 	active := false
+	earlyOutgoing := false
 	var forAI *trackedCall
 	infos := make([]CallInfo, 0, len(cs.tracked))
 	for _, t := range cs.tracked {
@@ -256,6 +257,8 @@ func (s *Service) updateCalls(ctx context.Context, m *modem.Modem) error {
 			if t.byAI && !t.aiStarted {
 				forAI = t
 			}
+		} else if !t.info.Incoming && (t.info.State == modem.CallDialing || t.info.State == modem.CallAlerting) {
+			earlyOutgoing = true
 		}
 	}
 	s.update(func(snap *Snapshot) {
@@ -264,9 +267,9 @@ func (s *Service) updateCalls(ctx context.Context, m *modem.Modem) error {
 			snap.Assistant.AnswerAt = time.Time{}
 		}
 	})
-	if active {
+	if active || earlyOutgoing {
 		s.startAudio(ctx, m)
-		if forAI != nil && s.audioRunning() {
+		if active && forAI != nil && s.audioRunning() {
 			s.startAssistant(ctx, forAI)
 		}
 	} else if len(infos) == 0 {

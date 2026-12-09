@@ -52,7 +52,7 @@ func parseCalls(lines []string) []Call {
 		}
 		id, err1 := strconv.Atoi(parts[0])
 		state, err2 := strconv.Atoi(parts[2])
-		if err1 != nil || err2 != nil {
+		if err1 != nil || err2 != nil || state < 0 || state > int(CallWaiting) {
 			continue
 		}
 		c := Call{ID: id, Incoming: parts[1] == "1", State: CallState(state)}

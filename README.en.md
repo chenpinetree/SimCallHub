@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-**Smart 4G/5G Cellular Voice Gateway & SMS Hub (v1.4.3)**  
+**Smart 4G/5G Cellular Voice Gateway & SMS Hub (v1.4.4)**  
 Built in Go with an embedded React Web UI and SQLite: native SIP VoIP PBX, auto-connected browser call audio, iOS direct/cloud-relay dual mode, SGP.22 eSIM management, realtime AI call answering, privacy-first LLM SMS classification, RBAC multi-user accounts, and multi-channel notifications.
 
 ---
@@ -51,7 +51,7 @@ version: '3.8'
 
 services:
   simcallhub:
-    image: simcallhub:v1.4.3
+    image: simcallhub:v1.4.4
     container_name: simcallhub
     restart: unless-stopped
     privileged: true

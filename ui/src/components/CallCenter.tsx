@@ -5,7 +5,7 @@ import { Bot, Grid3x3, Hand, Headphones, Loader2, Mic, MicOff, Phone, PhoneIncom
 import { api, type AssistantLive, type DeviceStatus, type LiveCall } from "../lib/api";
 import { useStatus } from "../lib/hooks";
 import { callAudio, useCallAudio } from "../lib/callAudio";
-import { startRingtone, stopRingtone } from "../lib/ringtone";
+import { startRingback, startRingtone, stopRingback, stopRingtone } from "../lib/ringtone";
 import { knownDevices } from "../lib/devices";
 import { Button, IconButton, PeerAvatar, useToast } from "./ui";
 import { Popover } from "./Popover";
@@ -45,17 +45,51 @@ function duration(from: string | null): string {
 // CallCenter shows the incoming-call dialog and the in-call bar on every page.
 export function CallCenter() {
   const { data: status } = useStatus();
+  const qc = useQueryClient();
+  const toast = useToast();
   const devices = knownDevices(status);
   const live = devices.flatMap((d) => d.calls.map((c) => ({ d, c })));
   const ringing = live.find(({ c }) => c.state === "incoming" || c.state === "waiting");
   const current = live.find(({ c }) => c.state !== "incoming" && c.state !== "waiting");
   const audio = useCallAudio();
+  const prevCurrentRef = useRef<{ recordId: number; state: LiveCall["state"]; number: string } | null>(null);
+  const selfHangupRef = useRef(false);
 
   useEffect(() => {
     if (ringing && !current) startRingtone();
     else stopRingtone();
     return () => stopRingtone();
   }, [ringing?.c.recordId, current?.c.recordId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Play local ringback tone during outgoing dialing/alerting until carrier audio arrives or call connects.
+  useEffect(() => {
+    const isOutgoingAlert = current && (current.c.state === "dialing" || current.c.state === "alerting") && !current.d.assistant?.active;
+    if (isOutgoingAlert && audio.rx === 0) {
+      startRingback();
+    } else {
+      stopRingback();
+    }
+    return () => stopRingback();
+  }, [current?.c.recordId, current?.c.state, current?.d.assistant?.active, audio.rx > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Notify when an outgoing call ends before being answered (remote rejected / hung up).
+  useEffect(() => {
+    const prev = prevCurrentRef.current;
+    if (current) {
+      prevCurrentRef.current = { recordId: current.c.recordId, state: current.c.state, number: current.c.name || current.c.number };
+      return;
+    }
+    if (prev) {
+      prevCurrentRef.current = null;
+      const bySelf = selfHangupRef.current;
+      selfHangupRef.current = false;
+      if (!bySelf && (prev.state === "dialing" || prev.state === "alerting")) {
+        toast.info(`对方未接听或已挂断${prev.number ? `（${prev.number}）` : ""}`);
+      }
+      qc.invalidateQueries({ queryKey: ["calls"] });
+      qc.invalidateQueries({ queryKey: ["activity"] });
+    }
+  }, [current?.c.recordId, current?.c.state]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Tab title flashes while a call rings, in case the window is hidden.
   useEffect(() => {
@@ -80,7 +114,7 @@ export function CallCenter() {
   return (
     <>
       {ringing && <IncomingCall d={ringing.d} c={ringing.c} />}
-      {current && <CallBar d={current.d} c={current.c} />}
+      {current && <CallBar d={current.d} c={current.c} onHangupClick={() => { selfHangupRef.current = true; }} />}
     </>
   );
 }
@@ -165,7 +199,7 @@ const assistantGiveUpMs = 20_000;
 
 const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
 
-function CallBar({ d, c }: { d: DeviceStatus; c: LiveCall }) {
+function CallBar({ d, c, onHangupClick }: { d: DeviceStatus; c: LiveCall; onHangupClick?: () => void }) {
   const toast = useToast();
   const qc = useQueryClient();
   const audio = useCallAudio();
@@ -200,6 +234,7 @@ function CallBar({ d, c }: { d: DeviceStatus; c: LiveCall }) {
   };
 
   const hangup = async () => {
+    onHangupClick?.();
     setHanging(true);
     try {
       await callAction(d.id, "hangup");

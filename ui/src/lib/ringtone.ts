@@ -49,3 +49,44 @@ export function stopRingtone() {
   ctx?.close().catch(() => {});
   ctx = null;
 }
+
+let rbCtx: AudioContext | null = null;
+let rbTimer: number | undefined;
+
+// Standard 450 Hz ringback tone (1s on, 4s off) played locally during
+// outgoing dialing/alerting until carrier early-media or answer arrives.
+export function startRingback() {
+  if (rbTimer !== undefined) return;
+  try {
+    rbCtx = new AudioContext();
+    if (rbCtx.state === "suspended") {
+      void rbCtx.resume().catch(() => {});
+    }
+  } catch {
+    return;
+  }
+  const beep = () => {
+    if (!rbCtx) return;
+    const t = rbCtx.currentTime + 0.05;
+    const osc = rbCtx.createOscillator();
+    const gain = rbCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = 450;
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(0.12, t + 0.03);
+    gain.gain.setValueAtTime(0.12, t + 0.97);
+    gain.gain.linearRampToValueAtTime(0, t + 1.0);
+    osc.connect(gain).connect(rbCtx.destination);
+    osc.start(t);
+    osc.stop(t + 1.02);
+  };
+  beep();
+  rbTimer = window.setInterval(beep, 4000);
+}
+
+export function stopRingback() {
+  if (rbTimer !== undefined) window.clearInterval(rbTimer);
+  rbTimer = undefined;
+  rbCtx?.close().catch(() => {});
+  rbCtx = null;
+}

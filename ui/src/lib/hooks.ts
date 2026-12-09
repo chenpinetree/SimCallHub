@@ -3,7 +3,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Status } from "./api";
 
 export function useStatus() {
-  return useQuery({ queryKey: ["status"], queryFn: () => api.get<Status>("/api/status"), refetchInterval: 30000 });
+  return useQuery({
+    queryKey: ["status"],
+    queryFn: () => api.get<Status>("/api/status"),
+    refetchInterval: (query) => {
+      const devs = query.state.data?.devices ?? [];
+      return devs.some((d) => d.calls && d.calls.length > 0) ? 1000 : 30000;
+    },
+  });
 }
 
 // useLiveUpdates listens to the agent's event stream and refetches whatever
