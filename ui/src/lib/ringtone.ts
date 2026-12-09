@@ -51,22 +51,34 @@ export function stopRingtone() {
 }
 
 let rbCtx: AudioContext | null = null;
+let rbOwnsCtx = false;
 let rbTimer: number | undefined;
+let rbOsc: OscillatorNode | null = null;
+let rbGain: GainNode | null = null;
 
 // Standard 450 Hz ringback tone (1s on, 4s off) played locally during
 // outgoing dialing/alerting until carrier early-media or answer arrives.
-export function startRingback() {
+export function startRingback(externalCtx?: AudioContext | null) {
   if (rbTimer !== undefined) return;
-  try {
-    rbCtx = new AudioContext();
+  if (externalCtx && externalCtx.state !== "closed") {
+    rbCtx = externalCtx;
+    rbOwnsCtx = false;
+  } else {
+    try {
+      rbCtx = new AudioContext();
+      rbOwnsCtx = true;
+    } catch {
+      return;
+    }
+  }
+  if (rbCtx.state === "suspended") {
+    void rbCtx.resume().catch(() => {});
+  }
+  const beep = () => {
+    if (!rbCtx || rbCtx.state === "closed") return;
     if (rbCtx.state === "suspended") {
       void rbCtx.resume().catch(() => {});
     }
-  } catch {
-    return;
-  }
-  const beep = () => {
-    if (!rbCtx) return;
     const t = rbCtx.currentTime + 0.05;
     const osc = rbCtx.createOscillator();
     const gain = rbCtx.createGain();
@@ -79,6 +91,8 @@ export function startRingback() {
     osc.connect(gain).connect(rbCtx.destination);
     osc.start(t);
     osc.stop(t + 1.02);
+    rbOsc = osc;
+    rbGain = gain;
   };
   beep();
   rbTimer = window.setInterval(beep, 4000);
@@ -87,6 +101,18 @@ export function startRingback() {
 export function stopRingback() {
   if (rbTimer !== undefined) window.clearInterval(rbTimer);
   rbTimer = undefined;
-  rbCtx?.close().catch(() => {});
+  try {
+    rbOsc?.stop();
+    rbOsc?.disconnect();
+    rbGain?.disconnect();
+  } catch {
+    /* ignore */
+  }
+  rbOsc = null;
+  rbGain = null;
+  if (rbOwnsCtx) {
+    rbCtx?.close().catch(() => {});
+  }
+  rbOwnsCtx = false;
   rbCtx = null;
 }

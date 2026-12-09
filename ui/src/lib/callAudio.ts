@@ -15,6 +15,7 @@ export interface AudioSnapshot {
   error: string;
   level: number; // 0..1 microphone level, for the meter
   rx: number; // frames received from the call, to tell silence from no audio
+  rxSound: boolean; // true once non-silent PCM audio arrives from the call
   // micSilent is set when the microphone delivered only silence for a few
   // seconds: on macOS a missing system permission looks exactly like that.
   micSilent: boolean;
@@ -22,7 +23,7 @@ export interface AudioSnapshot {
   micInfo: string;
 }
 
-let state: AudioSnapshot = { phase: "idle", deviceId: "", muted: false, micOk: false, blocked: false, error: "", level: 0, rx: 0, micSilent: false, micInfo: "" };
+let state: AudioSnapshot = { phase: "idle", deviceId: "", muted: false, micOk: false, blocked: false, error: "", level: 0, rx: 0, rxSound: false, micSilent: false, micInfo: "" };
 let rx = 0;
 const listeners = new Set<() => void>();
 const set = (patch: Partial<AudioSnapshot>) => {
@@ -157,7 +158,7 @@ export const callAudio = {
   async start(deviceId: string) {
     if (state.phase !== "idle" && state.phase !== "error" && state.deviceId === deviceId) return;
     callAudio.stop();
-    set({ phase: "connecting", deviceId, error: "", muted: false, micOk: false, blocked: false, rx: 0, micSilent: false, micInfo: "" });
+    set({ phase: "connecting", deviceId, error: "", muted: false, micOk: false, blocked: false, rx: 0, rxSound: false, micSilent: false, micInfo: "" });
     try {
       ctx = new AudioContext({ latencyHint: "interactive" });
       ctx.onstatechange = () => {
@@ -176,9 +177,21 @@ export const callAudio = {
       socket.binaryType = "arraybuffer";
       rx = 0;
       socket.onmessage = (e) => {
+        let hasSound = state.rxSound;
+        if (!hasSound && e.data instanceof ArrayBuffer) {
+          const samples = new Int16Array(e.data);
+          for (let i = 0; i < samples.length; i++) {
+            if (samples[i] > 64 || samples[i] < -64) {
+              hasSound = true;
+              break;
+            }
+          }
+        }
         player?.port.postMessage(e.data, [e.data]);
         // Publishing every frame would re-render 50 times a second.
-        if (++rx === 1 || rx % 25 === 0) set({ rx });
+        if (++rx === 1 || rx % 25 === 0 || (hasSound && !state.rxSound)) {
+          set(hasSound && !state.rxSound ? { rx, rxSound: true } : { rx });
+        }
       };
       socket.onclose = () => {
         if (ws === socket && (state.phase === "live" || state.phase === "connecting")) set({ phase: "error", blocked: false, error: "通话音频连接已断开" });
@@ -231,6 +244,10 @@ export const callAudio = {
     player = null;
     recorder = null;
     if (state.phase !== "idle" || state.blocked) set({ phase: "idle", blocked: false, level: 0, error: "" });
+  },
+
+  context(): AudioContext | null {
+    return ctx && ctx.state !== "closed" ? ctx : null;
   },
 
   setMuted(muted: boolean) {

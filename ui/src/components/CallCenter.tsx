@@ -61,16 +61,16 @@ export function CallCenter() {
     return () => stopRingtone();
   }, [ringing?.c.recordId, current?.c.recordId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Play local ringback tone during outgoing dialing/alerting until carrier audio arrives or call connects.
+  // Play local ringback tone during outgoing dialing/alerting until non-silent carrier audio arrives or call connects.
   useEffect(() => {
     const isOutgoingAlert = current && (current.c.state === "dialing" || current.c.state === "alerting") && !current.d.assistant?.active;
-    if (isOutgoingAlert && audio.rx === 0) {
-      startRingback();
+    if (isOutgoingAlert && !audio.rxSound) {
+      startRingback(callAudio.context());
     } else {
       stopRingback();
     }
     return () => stopRingback();
-  }, [current?.c.recordId, current?.c.state, current?.d.assistant?.active, audio.rx > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [current?.c.recordId, current?.c.state, current?.d.assistant?.active, audio.rxSound, audio.phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Notify when an outgoing call ends before being answered (remote rejected / hung up).
   useEffect(() => {
