@@ -56,10 +56,10 @@ services:
     restart: unless-stopped
     privileged: true
     network_mode: host
-    devices:
-      - /dev/bus/usb:/dev/bus/usb
     volumes:
       - ./data:/data
+      # Use volumes (not devices) so USB hotplug/re-enumeration works without restarting
+      - /dev/bus/usb:/dev/bus/usb
     environment:
       - TZ=Asia/Shanghai
       - SIMCALLHUB_DATA=/data

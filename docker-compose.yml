@@ -8,10 +8,10 @@ services:
     privileged: true
     # 强烈建议 host 模式：避免 Docker NAT 转换影响 SIP 媒体流与动态 RTP 端口
     network_mode: host
-    devices:
-      - /dev/bus/usb:/dev/bus/usb
     volumes:
       - ./data:/data
+      # 必须用 volumes 挂载（而非 devices），确保热插拔或模组重枚举后容器能实时看到新设备节点
+      - /dev/bus/usb:/dev/bus/usb
     environment:
       - TZ=Asia/Shanghai
       - SIMCALLHUB_DATA=/data

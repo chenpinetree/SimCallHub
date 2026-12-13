@@ -56,10 +56,10 @@ services:
     restart: unless-stopped
     privileged: true
     network_mode: host
-    devices:
-      - /dev/bus/usb:/dev/bus/usb
     volumes:
       - ./data:/data
+      # 使用 volumes 挂载（而非 devices），支持热插拔/重枚举免重启容器
+      - /dev/bus/usb:/dev/bus/usb
     environment:
       - TZ=Asia/Shanghai
       - SIMCALLHUB_DATA=/data
