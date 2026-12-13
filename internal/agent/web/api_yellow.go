@@ -219,9 +219,13 @@ func orgLogoData(dataURL string) ([]byte, error) {
 	return data, nil
 }
 
-// builtinOrg finds a built-in organisation by the name it ships with.
-func builtinOrg(name string) (phonebook.Org, bool) {
-	for _, o := range phonebook.Yellow().Orgs {
+// builtinOrg finds a built-in or synced base organisation by its upstream name.
+func (s *Server) builtinOrg(name string) (phonebook.Org, bool) {
+	dataDir := ""
+	if s.Phonebook != nil {
+		dataDir = s.Phonebook.DataDir
+	}
+	for _, o := range phonebook.LoadBase(dataDir).Orgs {
 		if o.Name == name {
 			return o, true
 		}
@@ -268,7 +272,7 @@ func (s *Server) saveOrg(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Builtin = s.Phonebook.Pages().Orgs[i].Builtin
-	} else if _, ok := builtinOrg(req.Builtin); req.Builtin != "" && !ok {
+	} else if _, ok := s.builtinOrg(req.Builtin); req.Builtin != "" && !ok {
 		writeError(w, http.StatusNotFound, "内置黄页里没有这个机构")
 		return
 	}
@@ -309,7 +313,7 @@ func (s *Server) hideOrg(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	o, ok := builtinOrg(req.Builtin)
+	o, ok := s.builtinOrg(req.Builtin)
 	if !ok {
 		writeError(w, http.StatusNotFound, "内置黄页里没有这个机构")
 		return
@@ -410,11 +414,11 @@ func (s *Server) importYellow(w http.ResponseWriter, r *http.Request) {
 		o.ID = 0
 		if o.Builtin == "" {
 			// A hand-written file may name a built-in organisation.
-			if _, ok := builtinOrg(o.Name); ok {
+			if _, ok := s.builtinOrg(o.Name); ok {
 				o.Builtin = o.Name
 			}
 		}
-		b, isBuiltin := builtinOrg(o.Builtin)
+		b, isBuiltin := s.builtinOrg(o.Builtin)
 		switch {
 		case isBuiltin && !o.Hidden && o.Logo == nil && o.Name == b.Name && o.Category == b.Category && slices.Equal(o.Numbers, b.Numbers):
 			id, changed := byBuiltin[o.Builtin]
