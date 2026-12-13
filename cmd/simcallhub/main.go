@@ -332,7 +332,7 @@ func runServe(args []string) error {
 	recordings := filepath.Join(*dataDir, "recordings")
 	voicemails := filepath.Join(*dataDir, "voicemail")
 	client := classify.NewClient()
-	book := &phonebook.Book{Store: st}
+	book := &phonebook.Book{Store: st, DataDir: *dataDir}
 	if err := book.Reload(ctx); err != nil {
 		log.Warn("load contacts", "error", err)
 	}

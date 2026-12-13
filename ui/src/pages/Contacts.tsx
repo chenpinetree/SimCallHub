@@ -1,8 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { BookOpen, BookUser, Download, MessageSquare, Pencil, Phone, Plus, RotateCcw, Search, Trash2, Upload, X } from "lucide-react";
-import { api, type Contact, type ImportResult, type YellowOrg, type YellowPages } from "../lib/api";
+import { BookOpen, BookUser, Download, MessageSquare, Pencil, Phone, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload, X } from "lucide-react";
+import { api, type Contact, type ImportResult, type YellowOrg, type YellowPages, type YellowSyncResult } from "../lib/api";
 import { useStatus } from "../lib/hooks";
 import { knownDevices, sendState } from "../lib/devices";
 import { Badge, Button, Card, CardBody, ConfirmModal, Empty, IconButton, Input, Modal, PeerAvatar, Segmented, Spinner, Switch, useToast } from "../components/ui";
@@ -17,9 +17,26 @@ export function Contacts() {
   const [editing, setEditing] = useState<ContactDraft | null>(null);
   const [editingOrg, setEditingOrg] = useState<YellowOrg | null>(null);
   const [importing, setImporting] = useState<string | null>(null);
+  const [syncingYellow, setSyncingYellow] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+  const qc = useQueryClient();
+  const toast = useToast();
   const yellow = useQuery({ queryKey: ["yellowpages"], queryFn: () => api.get<YellowPages>("/api/yellowpages") });
   const categories = useMemo(() => [...new Set(yellow.data?.orgs.map((o) => o.category))], [yellow.data]);
+
+  const syncYellow = async () => {
+    setSyncingYellow(true);
+    try {
+      const res = await api.post<YellowSyncResult>("/api/yellowpages/sync", {});
+      await qc.invalidateQueries({ queryKey: ["yellowpages"] });
+      const ver = res.source.includes("@") ? res.source.split("@")[1] : "";
+      toast.ok(`已同步 metowolf/vCards${ver ? ` (${ver})` : ""}：新增 ${res.added} 家、更新 ${res.updated} 家，共 ${res.total} 家机构`);
+    } catch (e) {
+      toast.error(`数据更新失败：${(e as Error).message}`);
+    } finally {
+      setSyncingYellow(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -29,6 +46,11 @@ export function Contacts() {
           <p className="mt-0.5 text-sm text-muted">短信和来电会显示联系人的名字；不在通讯录里的号码会去内置黄页里查</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {tab === "yellow" && (
+            <Button icon={RefreshCw} loading={syncingYellow} onClick={syncYellow}>
+              数据更新
+            </Button>
+          )}
           <Button icon={Upload} onClick={() => picker.current?.click()}>
             导入
           </Button>
@@ -237,7 +259,13 @@ function Yellow({ q, pages, onSave, onEdit }: { q: string; pages: UseQueryResult
           <a href={pages.data.source.split("@")[0]} target="_blank" rel="noreferrer" className="underline hover:text-muted">
             metowolf/vCards
           </a>
-          （MIT 许可），随SIMs Manager版本更新；你的修改单独保存，不会被更新覆盖。
+          {pages.data.source.includes("@") && (
+            <span className="ml-1 font-mono">({pages.data.source.split("@")[1]})</span>
+          )}
+          {pages.data.updatedAt && (
+            <span className="ml-1">· 上次同步 {new Date(pages.data.updatedAt).toLocaleString()}</span>
+          )}
+          （MIT 许可），可点击右上角「数据更新」同步最新数据；你的修改单独保存，不会被更新覆盖。
         </p>
       )}
       <ConfirmModal

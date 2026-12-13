@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -28,7 +29,10 @@ func (s *Server) routeYellow(authed func(string, http.HandlerFunc)) {
 	authed("POST /api/yellowpages/unhide", s.unhideOrgs)
 	authed("GET /api/yellowpages/export", s.exportYellow)
 	authed("POST /api/yellowpages/import", s.importYellow)
+	authed("POST /api/yellowpages/sync", s.syncYellow)
 }
+
+var yellowSyncMu sync.Mutex
 
 // orgLogoURL changes with the organisation, so browsers may cache it.
 func orgLogoURL(o store.YellowOrg) string {
@@ -66,13 +70,62 @@ func (s *Server) yellowPages(w http.ResponseWriter, r *http.Request) {
 	for _, o := range p.Hidden {
 		hidden = append(hidden, toOrgJSON(o))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"source": p.Source, "orgs": orgs, "hidden": hidden})
+	writeJSON(w, http.StatusOK, map[string]any{"source": p.Source, "updatedAt": p.UpdatedAt, "orgs": orgs, "hidden": hidden})
 }
 
-// yellowLogo serves a built-in logo; names are content hashes.
+func (s *Server) syncYellow(w http.ResponseWriter, r *http.Request) {
+	if !yellowSyncMu.TryLock() {
+		writeError(w, http.StatusConflict, "黄页正在更新中，请稍候")
+		return
+	}
+	defer yellowSyncMu.Unlock()
+
+	var req struct {
+		Mirror string `json:"mirror"`
+	}
+	if r.ContentLength > 0 && !decode(w, r, &req) {
+		return
+	}
+	mirror := strings.TrimSpace(req.Mirror)
+	if mirror != "" && !strings.HasPrefix(mirror, "https://") {
+		writeError(w, http.StatusBadRequest, "镜像前缀需以 https:// 开头")
+		return
+	}
+	dataDir := ""
+	if s.Phonebook != nil {
+		dataDir = s.Phonebook.DataDir
+	}
+	if dataDir == "" {
+		writeError(w, http.StatusServiceUnavailable, "未配置数据目录，无法持久化黄页更新")
+		return
+	}
+	res, err := phonebook.SyncFromVCards(r.Context(), dataDir, mirror)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if err := s.Phonebook.Reload(r.Context()); err != nil {
+		s.serverError(w, err)
+		return
+	}
+	if s.Devices != nil {
+		s.Devices.Note(r.Context(), "info", "黄页已同步 "+res.Source+"（新增 "+strconv.Itoa(res.Added)+"，更新 "+strconv.Itoa(res.Updated)+"，共 "+strconv.Itoa(res.Total)+" 家机构）")
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// yellowLogo serves a built-in or synced logo; names are content hashes.
 func (s *Server) yellowLogo(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("file")
-	data, err := fs.ReadFile(phonebook.Logos, name)
+	var (
+		data []byte
+		err  error
+	)
+	if s.Phonebook != nil {
+		data, err = s.Phonebook.ReadLogo(name)
+	} else {
+		data, err = fs.ReadFile(phonebook.Logos, name)
+	}
 	if err != nil || strings.Contains(name, "/") {
 		writeError(w, http.StatusNotFound, "没有这个 logo")
 		return

@@ -8,6 +8,8 @@ import (
 	"embed"
 	"encoding/json"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -88,10 +90,11 @@ var logos embed.FS
 var Logos, _ = fs.Sub(logos, "logos")
 
 // YellowPages is the built-in directory, generated from
-// https://github.com/metowolf/vCards (MIT) by gen.go.
+// https://github.com/metowolf/vCards (MIT) by gen.go or synced online.
 type YellowPages struct {
-	Source string `json:"source"`
-	Orgs   []Org  `json:"orgs"`
+	Source    string `json:"source"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+	Orgs      []Org  `json:"orgs"`
 }
 
 // Org is an organisation of the yellow pages.
@@ -118,22 +121,41 @@ var Yellow = sync.OnceValue(func() *YellowPages {
 	return &y
 })
 
+// LoadBase returns the synced yellow pages under dataDir if present and valid,
+// falling back to the embedded snapshot.
+func LoadBase(dataDir string) *YellowPages {
+	if strings.TrimSpace(dataDir) != "" {
+		path := filepath.Join(dataDir, syncDirName, syncFileName)
+		if raw, err := os.ReadFile(path); err == nil {
+			var y YellowPages
+			if json.Unmarshal(raw, &y) == nil && len(y.Orgs) > 0 {
+				return &y
+			}
+		}
+	}
+	return Yellow()
+}
+
 // Pages is the yellow pages with the user's changes.
 type Pages struct {
-	Source string `json:"source"`
-	Orgs   []Org  `json:"orgs"`
+	Source    string `json:"source"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+	Orgs      []Org  `json:"orgs"`
 	// Hidden are the built-in organisations the user removed.
 	Hidden []Org `json:"hidden"`
 	index  map[string]Entry
 	byName map[string]Entry
 }
 
-// merge lays the user's changes over the built-in yellow pages. Changed
+// merge lays the user's changes over the base yellow pages. Changed
 // and added organisations are indexed first, so their numbers and names
 // win over the built-in ones.
 func merge(edits []store.YellowOrg) *Pages {
-	y := Yellow()
-	p := &Pages{Source: y.Source, Orgs: []Org{}, Hidden: []Org{}, index: map[string]Entry{}, byName: map[string]Entry{}}
+	return mergeWithBase(Yellow(), edits)
+}
+
+func mergeWithBase(y *YellowPages, edits []store.YellowOrg) *Pages {
+	p := &Pages{Source: y.Source, UpdatedAt: y.UpdatedAt, Orgs: []Org{}, Hidden: []Org{}, index: map[string]Entry{}, byName: map[string]Entry{}}
 	changed := map[string]store.YellowOrg{}
 	var own []Org
 	for _, e := range edits {
@@ -240,11 +262,27 @@ func (p *Pages) signed(sender, body string) (Entry, bool) {
 // the user's changes. Both are kept in memory; call Reload after changing
 // them. A nil Book knows only the built-in yellow pages.
 type Book struct {
-	Store *store.Store
+	Store   *store.Store
+	DataDir string
 
 	mu       sync.RWMutex
 	contacts map[string]store.Contact
 	pages    *Pages
+}
+
+// ReadLogo reads a yellow pages logo from the synced data directory first,
+// falling back to the embedded Logos FS.
+func (b *Book) ReadLogo(name string) ([]byte, error) {
+	if name == "" || strings.Contains(name, "/") || strings.Contains(name, `\`) || strings.Contains(name, "..") {
+		return nil, fs.ErrNotExist
+	}
+	if b != nil && strings.TrimSpace(b.DataDir) != "" {
+		p := filepath.Join(b.DataDir, syncDirName, syncLogosDir, name)
+		if data, err := os.ReadFile(p); err == nil {
+			return data, nil
+		}
+	}
+	return fs.ReadFile(Logos, name)
 }
 
 // Reload reads the contacts and yellow pages changes from the store.
@@ -261,7 +299,7 @@ func (b *Book) Reload(ctx context.Context) error {
 	for _, c := range list {
 		contacts[c.Key] = c
 	}
-	pages := merge(edits)
+	pages := mergeWithBase(LoadBase(b.DataDir), edits)
 	b.mu.Lock()
 	b.contacts, b.pages = contacts, pages
 	b.mu.Unlock()

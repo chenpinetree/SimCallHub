@@ -495,8 +495,18 @@ export interface YellowOrg {
 
 export interface YellowPages {
   source: string;
+  updatedAt?: string;
   orgs: YellowOrg[];
   hidden: YellowOrg[]; // built-in organisations the user removed
+}
+
+export interface YellowSyncResult {
+  source: string;
+  added: number;
+  updated: number;
+  total: number;
+  logos: number;
+  updatedAt: string;
 }
 
 // ImportResult counts what an import of contacts or yellow pages did.
