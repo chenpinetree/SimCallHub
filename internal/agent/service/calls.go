@@ -270,12 +270,7 @@ func (s *Service) updateCalls(ctx context.Context, m *modem.Modem) error {
 	if active || earlyOutgoing {
 		s.startAudio(ctx, m)
 		if active && s.shouldRecoverAudio() {
-			s.note(ctx, "warn", "检测到通话音频通道无下行且写入超时，正在自动重置 AT+QPCMV")
-			_ = m.SetVoiceOverUSB(ctx, false)
-			if sleep(ctx, 200*time.Millisecond) {
-				_ = m.SetVoiceOverUSB(ctx, true)
-			}
-			s.calls.voiceOn = true
+			s.recoverAudio(ctx, m)
 		}
 		if active && forAI != nil && s.audioRunning() {
 			s.startAssistant(ctx, forAI)
@@ -296,14 +291,64 @@ func (s *Service) shouldRecoverAudio() bool {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.recovered || time.Since(b.stats.Started) < 2*time.Second {
+	if b.recoveries >= 2 || time.Since(b.stats.Started) < 1500*time.Millisecond {
 		return false
 	}
-	if b.stats.RxBytes < 100 && b.stats.WriteFails >= 10 {
-		b.recovered = true
-		return true
+	if !b.lastRecover.IsZero() && time.Since(b.lastRecover) < 5*time.Second {
+		return false
 	}
-	return false
+	return (b.stats.RxBytes < 100 && b.stats.WriteFails >= 10) || b.stats.WriteFails >= 25
+}
+
+func (s *Service) recoverAudio(ctx context.Context, m *modem.Modem) {
+	s.audioMu.Lock()
+	b := s.audio
+	s.audio = nil
+	s.audioMu.Unlock()
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	prevRecoveries := b.recoveries + 1
+	rec := b.rec
+	recordID, byAI := b.recordID, b.byAI
+	b.rec = nil
+	b.mu.Unlock()
+
+	s.note(ctx, "warn", "检测到通话音频通道异常（无下行或上行写入超时），正在重启 USB 音频口并重置 AT+QPCMV")
+	close(b.done)
+	b.port.Close()
+	b.wg.Wait()
+	for _, f := range []*os.File{b.rxFile, b.txFile} {
+		if f != nil {
+			f.Close()
+		}
+	}
+	_ = m.SetVoiceOverUSB(ctx, false)
+	s.calls.voiceOn = false
+	if !sleep(ctx, 200*time.Millisecond) {
+		return
+	}
+	if err := m.SetVoiceOverUSB(ctx, true); err == nil {
+		s.calls.voiceOn = true
+	}
+	s.startAudio(ctx, m)
+
+	// Carry over recovery counter and active recorder so the call continues seamlessly.
+	s.audioMu.Lock()
+	nb := s.audio
+	s.audioMu.Unlock()
+	if nb != nil {
+		nb.mu.Lock()
+		nb.recoveries = prevRecoveries
+		nb.lastRecover = time.Now()
+		if rec != nil {
+			nb.rec = rec
+			nb.recordID = recordID
+			nb.byAI = byAI
+		}
+		nb.mu.Unlock()
+	}
 }
 
 func (s *Service) audioRunning() bool {
@@ -467,9 +512,10 @@ type audioBridge struct {
 	// the caller's audio so the owner hears both sides.
 	monitor chan []byte
 
-	mu        sync.Mutex
-	stats     audioStats
-	recovered bool // AT+QPCMV auto-reset already attempted for this call
+	mu          sync.Mutex
+	stats       audioStats
+	recoveries  int       // number of USB audio reopen + QPCMV resets performed
+	lastRecover time.Time
 
 	rxFile, txFile *os.File // raw PCM copies when Options.AudioDebugDir is set
 

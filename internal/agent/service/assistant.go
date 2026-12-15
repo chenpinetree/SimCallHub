@@ -369,7 +369,6 @@ func (s *Service) autoAnswer(ctx context.Context, m *modem.Modem) {
 }
 
 func (s *Service) assistantAnswer(ctx context.Context, m *modem.Modem, t *trackedCall) error {
-	s.enableVoice(ctx, m)
 	if err := m.Answer(ctx); err != nil {
 		// The call rings on for the owner; the UI stops saying the
 		// assistant is picking up.
@@ -377,6 +376,7 @@ func (s *Service) assistantAnswer(ctx context.Context, m *modem.Modem, t *tracke
 		s.update(func(snap *Snapshot) { snap.Assistant.AnswerAt = time.Time{} })
 		return friendly(err)
 	}
+	s.enableVoice(ctx, m)
 	t.stopRinging()
 	t.aiAt, t.byAI = time.Time{}, true
 	s.store.SetCallHandler(ctx, t.info.RecordID, store.HandledByAssistant)
