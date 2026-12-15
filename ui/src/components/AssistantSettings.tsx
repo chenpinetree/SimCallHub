@@ -156,6 +156,7 @@ export function AssistantSection() {
   const [replacingId, setReplacingId] = useState<string | null>(null);
   const [newClipName, setNewClipName] = useState("");
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [deleteVmTarget, setDeleteVmTarget] = useState<VoicemailItem | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -347,8 +348,6 @@ export function AssistantSection() {
       setReplacingId(null);
     }
   };
-
-  const [deleteVmTarget, setDeleteVmTarget] = useState<VoicemailItem | null>(null);
 
   const deleteVoicemailItem = async (item: VoicemailItem) => {
     if (playingId === item.id && audioRef.current) {
