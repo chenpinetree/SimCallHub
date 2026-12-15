@@ -269,6 +269,14 @@ func (s *Service) updateCalls(ctx context.Context, m *modem.Modem) error {
 	})
 	if active || earlyOutgoing {
 		s.startAudio(ctx, m)
+		if active && s.shouldRecoverAudio() {
+			s.note(ctx, "warn", "检测到通话音频通道无下行且写入超时，正在自动重置 AT+QPCMV")
+			_ = m.SetVoiceOverUSB(ctx, false)
+			if sleep(ctx, 200*time.Millisecond) {
+				_ = m.SetVoiceOverUSB(ctx, true)
+			}
+			s.calls.voiceOn = true
+		}
 		if active && forAI != nil && s.audioRunning() {
 			s.startAssistant(ctx, forAI)
 		}
@@ -277,6 +285,25 @@ func (s *Service) updateCalls(ctx context.Context, m *modem.Modem) error {
 	}
 	s.autoAnswer(ctx, m)
 	return nil
+}
+
+func (s *Service) shouldRecoverAudio() bool {
+	s.audioMu.Lock()
+	b := s.audio
+	s.audioMu.Unlock()
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.recovered || time.Since(b.stats.Started) < 2*time.Second {
+		return false
+	}
+	if b.stats.RxBytes < 100 && b.stats.WriteFails >= 10 {
+		b.recovered = true
+		return true
+	}
+	return false
 }
 
 func (s *Service) audioRunning() bool {
@@ -440,8 +467,9 @@ type audioBridge struct {
 	// the caller's audio so the owner hears both sides.
 	monitor chan []byte
 
-	mu    sync.Mutex
-	stats audioStats
+	mu        sync.Mutex
+	stats     audioStats
+	recovered bool // AT+QPCMV auto-reset already attempted for this call
 
 	rxFile, txFile *os.File // raw PCM copies when Options.AudioDebugDir is set
 

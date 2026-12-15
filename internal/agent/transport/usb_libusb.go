@@ -113,6 +113,20 @@ func usbSibling(main io.ReadWriteCloser, iface int) (io.ReadWriteCloser, error) 
 	if rc := C.libusb_claim_interface(p.handle, C.int(iface)); rc != 0 {
 		return nil, usbError(fmt.Sprintf("claim interface %d", iface), rc)
 	}
+	// Reset any stale halt/stall left by a previous call, assert CDC DTR+RTS
+	// (best-effort; Quectel NMEA/PCM ports expect an active line state), and
+	// drain leftover bytes so the new call starts cleanly.
+	C.libusb_clear_halt(p.handle, in)
+	C.libusb_clear_halt(p.handle, out)
+	C.libusb_control_transfer(p.handle, 0x21, 0x22, 0x03, C.uint16_t(iface), nil, 0, 500)
+	drainBuf := make([]byte, usbReadBufferSize)
+	for i := 0; i < 8; i++ {
+		var n C.int
+		rc := C.libusb_bulk_transfer(p.handle, in, (*C.uchar)(unsafe.Pointer(&drainBuf[0])), C.int(len(drainBuf)), &n, 10)
+		if rc != 0 || n == 0 {
+			break
+		}
+	}
 	// Audio frames last 20 ms: a write stuck longer is better dropped than
 	// allowed to stall the pacing.
 	return &usbPort{ctx: p.ctx, handle: p.handle, iface: C.int(iface), in: in, out: out, buf: make([]byte, usbReadBufferSize), writeTimeoutMS: usbAudioWriteTimeoutMS}, nil
