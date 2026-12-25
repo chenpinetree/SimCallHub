@@ -5,7 +5,7 @@
 **基于 4G/5G 蜂窝模组的智能电话网关与短信中枢（v1.4.11）**  
 集成纯 Go 原生 SIP VoIP 分机、网页免点击自动接入通话、iOS 直连/云中继双模式、SGP.22 eSIM 在线切卡、双实时语音大模型 AI 代接、大模型短信脱敏分类、多账号权限管理与全渠道即时推送。
 
-- **官方网站**：[https://sim-callhub.com](https://sim-callhub.com)
+- **官方网站**：[https://www.sim-callhub.com](https://www.sim-callhub.com)
 
 ---
 
