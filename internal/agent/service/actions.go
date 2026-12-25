@@ -317,9 +317,17 @@ func (s *Service) ProbeVoWiFi(ctx context.Context, epdgOverride string, akaPrime
 
 		imsID := vowifi.ReadIMSIdentity(ctx, at, id)
 		logf("[IMS] 身份 (%s): IMPI=%s, Domain=%s", imsID.Source, imsID.IMPI, imsID.Domain)
+		var imsAuth vowifi.SIMAuthBackend = usim
+		if imsID.Source == "isim" {
+			if isim, err := vowifi.OpenISIM(ctx, at); err == nil {
+				defer isim.Close(ctx)
+				imsAuth = isim
+				logf("[IMS] 已打开 ISIM 鉴权通道 (AID=%s)", isim.AID())
+			}
+		}
 		imsCtx, imsCancel := context.WithTimeout(ctx, 20*time.Second)
 		defer imsCancel()
-		imsRes, imsErr := vowifi.ProbeIMSRegister(imsCtx, tun, imsID, usim, func(format string, args ...any) {
+		imsRes, imsErr := vowifi.ProbeIMSRegister(imsCtx, tun, imsID, imsAuth, func(format string, args ...any) {
 			logf("[IMS] "+format, args...)
 		})
 		report.IMS = imsRes

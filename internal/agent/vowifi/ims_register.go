@@ -221,9 +221,8 @@ func formatSIPHost(ip net.IP) string {
 
 func buildSecurityClientHeader(spiC, spiS uint32, portC, portS uint16) string {
 	return strings.Join([]string{
-		fmt.Sprintf("ipsec-3gpp;prot=esp;mod=trans;spi-c=%d;spi-s=%d;port-c=%d;port-s=%d;alg=hmac-sha-1-96;ealg=null", spiC, spiS, portC, portS),
 		fmt.Sprintf("ipsec-3gpp;prot=esp;mod=trans;spi-c=%d;spi-s=%d;port-c=%d;port-s=%d;alg=hmac-sha-1-96;ealg=aes-cbc", spiC, spiS, portC, portS),
-		fmt.Sprintf("ipsec-3gpp;prot=esp;mod=trans;spi-c=%d;spi-s=%d;port-c=%d;port-s=%d;alg=hmac-md5-96;ealg=null", spiC, spiS, portC, portS),
+		fmt.Sprintf("ipsec-3gpp;prot=esp;mod=trans;spi-c=%d;spi-s=%d;port-c=%d;port-s=%d;alg=hmac-sha-1-96;ealg=null", spiC, spiS, portC, portS),
 	}, ", ")
 }
 
@@ -311,7 +310,7 @@ func buildIMSRegister(localIP net.IP, portC, portS uint16, imsID IMSIdentity, ca
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "REGISTER sip:%s SIP/2.0\r\n", imsID.Domain)
-	fmt.Fprintf(&b, "Via: SIP/2.0/UDP %s:%d;branch=%s;rport\r\n", host, contactPort, branch)
+	fmt.Fprintf(&b, "Via: SIP/2.0/UDP %s:%d;branch=%s;rport\r\n", host, portC, branch)
 	fmt.Fprintf(&b, "Max-Forwards: 70\r\n")
 	fmt.Fprintf(&b, "From: <%s>;tag=%s\r\n", imsID.IMPU, fromTag)
 	fmt.Fprintf(&b, "To: <%s>\r\n", imsID.IMPU)

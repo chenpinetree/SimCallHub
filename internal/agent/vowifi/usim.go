@@ -347,8 +347,17 @@ func parseEFDirAID(data []byte) string {
 
 // OpenUSIM opens a logical channel to the USIM application using AT+CCHO.
 func OpenUSIM(ctx context.Context, at ATRunner) (*USIMAuthenticator, error) {
-	candidates := discoverUSIMAIDs(ctx, at)
-	candidates = append(candidates, USIMAIDPrefix)
+	return openAppChannel(ctx, at, USIMAIDPrefix, "USIM")
+}
+
+// OpenISIM opens a logical channel to the ISIM application using AT+CCHO.
+func OpenISIM(ctx context.Context, at ATRunner) (*USIMAuthenticator, error) {
+	return openAppChannel(ctx, at, ISIMAIDPrefix, "ISIM")
+}
+
+func openAppChannel(ctx context.Context, at ATRunner, prefix, label string) (*USIMAuthenticator, error) {
+	candidates := discoverAIDsByPrefix(ctx, at, prefix)
+	candidates = append(candidates, prefix)
 	var lastErr error
 	for _, aid := range candidates {
 		lines, err := at.RunAT(ctx, fmt.Sprintf(`AT+CCHO="%s"`, aid), apduTimeout)
@@ -361,9 +370,9 @@ func OpenUSIM(ctx context.Context, at ATRunner) (*USIMAuthenticator, error) {
 		}
 	}
 	if lastErr != nil {
-		return nil, fmt.Errorf("open USIM logical channel (AT+CCHO): %w", lastErr)
+		return nil, fmt.Errorf("open %s logical channel (AT+CCHO): %w", label, lastErr)
 	}
-	return nil, errors.New("failed to open USIM logical channel via AT+CCHO")
+	return nil, fmt.Errorf("failed to open %s logical channel via AT+CCHO", label)
 }
 
 // AID returns the selected USIM AID.

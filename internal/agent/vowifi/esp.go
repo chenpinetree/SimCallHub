@@ -246,7 +246,7 @@ func (t *ESPTunnel) readLoop() {
 		t.mu.Lock()
 		innerSA := t.inner
 		t.mu.Unlock()
-		dg, ok := parseUDPIPPacketWithInner(nextHdr, innerIP, innerSA)
+		dg, ok := parseUDPIPPacketWithInnerLog(nextHdr, innerIP, innerSA, t.logf)
 		if !ok {
 			continue
 		}
@@ -407,6 +407,13 @@ func parseUDPIPPacket(nextHdr byte, ip []byte) (udpDatagram, bool) {
 }
 
 func parseUDPIPPacketWithInner(nextHdr byte, ip []byte, inner *IPsec3GPPSA) (udpDatagram, bool) {
+	return parseUDPIPPacketWithInnerLog(nextHdr, ip, inner, nil)
+}
+
+func parseUDPIPPacketWithInnerLog(nextHdr byte, ip []byte, inner *IPsec3GPPSA, logf func(string, ...any)) (udpDatagram, bool) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
 	switch nextHdr {
 	case ipProtoIPv6:
 		if len(ip) < 48 || (ip[0]>>4) != 6 {
@@ -415,15 +422,29 @@ func parseUDPIPPacketWithInner(nextHdr byte, ip []byte, inner *IPsec3GPPSA) (udp
 		srcIP := net.IP(append([]byte(nil), ip[8:24]...))
 		proto := ip[6]
 		body := ip[40:]
-		if proto == ipProtoESP && inner != nil {
+		if proto == ipProtoESP {
+			if inner == nil {
+				logf("received inner ESP packet (%dB) before SA installed", len(body))
+				return udpDatagram{}, false
+			}
+			var gotSPI uint32
+			if len(body) >= 4 {
+				gotSPI = binary.BigEndian.Uint32(body[0:4])
+			}
 			decProto, decBody, err := decryptTransportESP(inner, body)
-			if err != nil || decProto != ipProtoUDP {
+			if err != nil {
+				logf("inner ESP decrypt failed (spi=0x%08x, want 0x%08x/0x%08x): %v", gotSPI, inner.ClientSPIC, inner.ClientSPIS, err)
+				return udpDatagram{}, false
+			}
+			if decProto != ipProtoUDP {
+				logf("inner ESP decrypted non-UDP proto=%d (%dB)", decProto, len(decBody))
 				return udpDatagram{}, false
 			}
 			proto = decProto
 			body = decBody
 		}
 		if proto != ipProtoUDP || len(body) < 8 {
+			logf("ignoring inbound IPv6 proto=%d (%dB) from %s", proto, len(body), srcIP)
 			return udpDatagram{}, false
 		}
 		srcPort := binary.BigEndian.Uint16(body[0:2])
@@ -447,6 +468,7 @@ func parseUDPIPPacketWithInner(nextHdr byte, ip []byte, inner *IPsec3GPPSA) (udp
 		if proto == ipProtoESP && inner != nil {
 			decProto, decBody, err := decryptTransportESP(inner, body)
 			if err != nil || decProto != ipProtoUDP {
+				logf("inner IPv4 ESP decrypt failed: %v", err)
 				return udpDatagram{}, false
 			}
 			proto = decProto
