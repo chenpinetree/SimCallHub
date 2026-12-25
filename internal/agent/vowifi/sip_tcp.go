@@ -46,6 +46,7 @@ type sipTCPConn struct {
 	mu          sync.Mutex
 	established bool
 	closed      bool
+	iss         uint32
 	localSeq    uint32
 	peerNextSeq uint32
 	rxBuf       []byte
@@ -110,15 +111,32 @@ func (m *sipTCPManager) handlePacket(srcIP net.IP, seg []byte) {
 	}
 	conn := m.conns[k]
 	if (flags&tcpSYN) != 0 && (flags&tcpACK) == 0 {
+		var iss uint32
+		if conn != nil {
+			conn.mu.Lock()
+			sameDup := !conn.closed && !conn.established && conn.peerNextSeq == seq+1
+			if sameDup {
+				iss = conn.iss
+				conn.lastActive = now
+			}
+			conn.mu.Unlock()
+			if sameDup {
+				m.mu.Unlock()
+				synAck := buildTCPSegment(dstPort, srcPort, iss, seq+1, tcpSYN|tcpACK, true, nil)
+				_ = m.sendSegment(srcIP, dstPort, srcPort, synAck)
+				return
+			}
+		}
 		var seqBuf [4]byte
 		_, _ = rand.Read(seqBuf[:])
-		iss := binary.BigEndian.Uint32(seqBuf[:])
+		iss = binary.BigEndian.Uint32(seqBuf[:])
 		conn = &sipTCPConn{
 			mgr:         m,
 			key:         k,
 			remoteIP:    append(net.IP(nil), srcIP...),
 			remotePort:  srcPort,
 			localPort:   dstPort,
+			iss:         iss,
 			localSeq:    iss + 1, // SYN consumes 1 seq
 			peerNextSeq: seq + 1,
 			ooo:         make(map[uint32][]byte),
@@ -129,6 +147,8 @@ func (m *sipTCPManager) handlePacket(srcIP net.IP, seg []byte) {
 		synAck := buildTCPSegment(dstPort, srcPort, iss, seq+1, tcpSYN|tcpACK, true, nil)
 		if err := m.sendSegment(srcIP, dstPort, srcPort, synAck); err != nil {
 			m.logf("SIP-TCP SYN+ACK send failed: %v", err)
+		} else {
+			m.logf("TCP 收到入站 SYN ([%s]:%d -> :%d)，已回复 SYN+ACK (MSS=%d)", srcIP, srcPort, dstPort, sipTCPMSS)
 		}
 		return
 	}
@@ -144,6 +164,7 @@ func (m *sipTCPManager) handlePacket(srcIP net.IP, seg []byte) {
 		m.mu.Lock()
 		delete(m.conns, k)
 		m.mu.Unlock()
+		m.logf("TCP 连接被远端重置 (RST, [%s]:%d)", srcIP, srcPort)
 		return
 	}
 
@@ -202,6 +223,8 @@ func (m *sipTCPManager) handlePacket(srcIP net.IP, seg []byte) {
 	}
 
 	for _, frame := range frames {
+		firstLine, _, _ := strings.Cut(string(frame), "\r\n")
+		m.logf("TCP 收到完整入站 SIP (%dB): %s", len(frame), firstLine)
 		cRef := conn
 		m.onSIP(tcpMsg{
 			srcIP:   srcIP,

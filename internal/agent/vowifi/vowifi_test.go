@@ -516,3 +516,65 @@ func TestSIPOverTCPHandshakeAndFraming(t *testing.T) {
 		t.Fatalf("expected SYN+ACK, ACK, and 180 Ringing TCP segment, got %d", len(sentToPCSCF))
 	}
 }
+
+func TestIPsec3GPPSA4SelectionAndSDPAnswer(t *testing.T) {
+	sa := &IPsec3GPPSA{
+		ClientSPIC: 0x1001, ClientSPIS: 0x1002,
+		ServerSPIC: 0x2001, ServerSPIS: 0x2002,
+		PortC: 37321, PortS: 37322,
+		ServerPortC: 65528, ServerPortS: 65529,
+		Alg: "hmac-sha-1-96", EAlg: "aes-cbc",
+		IK: bytes.Repeat([]byte{0x11}, 16),
+		CK: bytes.Repeat([]byte{0x22}, 16),
+	}
+	ueIP := net.ParseIP("2607:fc20:bf69:2f57:ac39:d5fa:986a:780c")
+	pcscfIP := net.ParseIP("fd00:976a:c202:1809::5")
+
+	// SA1: UE PortC -> P-CSCF ServerPortS MUST use ServerSPIS (0x2002) and seqOut=1
+	if got := sa.outboundSPI(sa.PortC); got != sa.ServerSPIS {
+		t.Fatalf("SA1 SPI = 0x%x, want 0x%x", got, sa.ServerSPIS)
+	}
+	ip1, _, err := buildTransportESPPacket(ueIP, pcscfIP, sa, sa.outboundSPI(sa.PortC), sa.nextOutboundSeq(sa.PortC), ipProtoUDP, []byte("12345678"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spi1 := binary.BigEndian.Uint32(ip1[40:44]); spi1 != sa.ServerSPIS {
+		t.Fatalf("SA1 ESP header SPI = 0x%x, want 0x%x", spi1, sa.ServerSPIS)
+	}
+	if seq1 := binary.BigEndian.Uint32(ip1[44:48]); seq1 != 1 {
+		t.Fatalf("SA1 ESP seq = %d, want 1", seq1)
+	}
+
+	// SA4: UE PortS -> P-CSCF ServerPortC MUST use ServerSPIC (0x2001) and independent seqOutC=1
+	if got := sa.outboundSPI(sa.PortS); got != sa.ServerSPIC {
+		t.Fatalf("SA4 SPI = 0x%x, want 0x%x", got, sa.ServerSPIC)
+	}
+	synAck := buildTCPSegment(sa.PortS, sa.ServerPortC, 100, 200, tcpSYN|tcpACK, true, nil)
+	ip4, _, err := buildTransportESPPacket(ueIP, pcscfIP, sa, sa.outboundSPI(sa.PortS), sa.nextOutboundSeq(sa.PortS), ipProtoTCP, synAck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spi4 := binary.BigEndian.Uint32(ip4[40:44]); spi4 != sa.ServerSPIC {
+		t.Fatalf("SA4 ESP header SPI = 0x%x, want 0x%x", spi4, sa.ServerSPIC)
+	}
+	if seq4 := binary.BigEndian.Uint32(ip4[44:48]); seq4 != 1 {
+		t.Fatalf("SA4 independent ESP seq = %d, want 1", seq4)
+	}
+
+	// RTP/AVPF + QoS precondition SDP matching
+	offer := "v=0\r\no=- 1 1 IN IP6 fd00::1\r\ns=-\r\nc=IN IP6 fd00::1\r\nt=0 0\r\n" +
+		"m=audio 45000 RTP/AVPF 104 97 0 101\r\n" +
+		"a=rtpmap:0 PCMU/8000\r\na=rtpmap:101 telephone-event/8000\r\n" +
+		"a=curr:qos local none\r\na=des:qos mandatory local sendrecv\r\n"
+	parsed, err := parseSDP(offer)
+	if err != nil {
+		t.Fatalf("parseSDP RTP/AVPF failed: %v", err)
+	}
+	if parsed.Proto != "RTP/AVPF" || !parsed.HasQoS || parsed.PayloadPT != rtpPayloadPCMU {
+		t.Fatalf("parsed = %+v", parsed)
+	}
+	ans := buildSDPAnswer(ueIP, 37332, []byte{parsed.PayloadPT, rtpPayloadDTMF}, parsed)
+	if !strings.Contains(ans, "m=audio 37332 RTP/AVPF 0 101") || !strings.Contains(ans, "a=curr:qos local sendrecv") {
+		t.Fatalf("unexpected SDP answer:\n%s", ans)
+	}
+}

@@ -24,15 +24,26 @@ const (
 type SDPInfo struct {
 	RemoteIP   net.IP
 	RemotePort uint16
-	PayloadPT  byte // 0 (PCMU) or 8 (PCMA)
-	DTMFPT     byte // 101 if telephone-event supported, 0 otherwise
+	Proto      string // "RTP/AVP" or "RTP/AVPF"
+	PayloadPT  byte   // 0 (PCMU) or 8 (PCMA)
+	DTMFPT     byte   // 101 if telephone-event supported, 0 otherwise
+	HasQoS     bool   // true if remote offer included 3GPP QoS preconditions (a=curr:qos)
 }
 
-// buildSDP generates an IMS audio SDP Offer/Answer for G.711 PCMU/PCMA + RFC 2833 DTMF.
+// buildSDP generates an IMS audio SDP Offer for G.711 PCMU/PCMA + RFC 2833 DTMF.
 func buildSDP(localIP net.IP, rtpPort uint16, codecs []byte) string {
+	return buildSDPAnswer(localIP, rtpPort, codecs, SDPInfo{Proto: "RTP/AVP"})
+}
+
+// buildSDPAnswer generates an IMS audio SDP Answer matching the remote offer's transport profile and QoS attributes.
+func buildSDPAnswer(localIP net.IP, rtpPort uint16, codecs []byte, remote SDPInfo) string {
 	addrType := "IP6"
 	if localIP.To4() != nil {
 		addrType = "IP4"
+	}
+	proto := remote.Proto
+	if proto == "" {
+		proto = "RTP/AVP"
 	}
 	if len(codecs) == 0 {
 		codecs = []byte{rtpPayloadPCMU, rtpPayloadPCMA, rtpPayloadDTMF}
@@ -48,7 +59,7 @@ func buildSDP(localIP net.IP, rtpPort uint16, codecs []byte) string {
 	fmt.Fprintf(&b, "s=-\r\n")
 	fmt.Fprintf(&b, "c=IN %s %s\r\n", addrType, localIP.String())
 	fmt.Fprintf(&b, "t=0 0\r\n")
-	fmt.Fprintf(&b, "m=audio %d RTP/AVP %s\r\n", rtpPort, strings.Join(ptStrs, " "))
+	fmt.Fprintf(&b, "m=audio %d %s %s\r\n", rtpPort, proto, strings.Join(ptStrs, " "))
 	for _, c := range codecs {
 		switch c {
 		case rtpPayloadPCMU:
@@ -59,6 +70,12 @@ func buildSDP(localIP net.IP, rtpPort uint16, codecs []byte) string {
 			fmt.Fprintf(&b, "a=rtpmap:101 telephone-event/8000\r\n")
 			fmt.Fprintf(&b, "a=fmtp:101 0-15\r\n")
 		}
+	}
+	if remote.HasQoS {
+		fmt.Fprintf(&b, "a=curr:qos local sendrecv\r\n")
+		fmt.Fprintf(&b, "a=curr:qos remote sendrecv\r\n")
+		fmt.Fprintf(&b, "a=des:qos mandatory local sendrecv\r\n")
+		fmt.Fprintf(&b, "a=des:qos none remote sendrecv\r\n")
 	}
 	fmt.Fprintf(&b, "a=ptime:20\r\n")
 	fmt.Fprintf(&b, "a=sendrecv\r\n")
@@ -89,6 +106,7 @@ func parseSDP(sdp string) (SDPInfo, error) {
 					if p, err := strconv.Atoi(fields[1]); err == nil && p > 0 {
 						info.RemotePort = uint16(p)
 					}
+					info.Proto = fields[2]
 					for _, f := range fields[3:] {
 						if pt, err := strconv.Atoi(f); err == nil && pt >= 0 && pt <= 127 {
 							audioPTs = append(audioPTs, byte(pt))
@@ -96,6 +114,8 @@ func parseSDP(sdp string) (SDPInfo, error) {
 					}
 				}
 			}
+		case inAudio && strings.HasPrefix(line, "a=curr:qos"):
+			info.HasQoS = true
 		case inAudio && strings.HasPrefix(line, "a=rtpmap:"):
 			rest := strings.TrimPrefix(line, "a=rtpmap:")
 			ptStr, codec, ok := strings.Cut(rest, " ")

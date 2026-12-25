@@ -43,7 +43,25 @@ type IPsec3GPPSA struct {
 	EAlg        string // "null" or "aes-cbc"
 	IK          []byte
 	CK          []byte
-	seqOut      atomic.Uint32
+	seqOut      atomic.Uint32 // SA1 (UE port-c -> P-CSCF port-s, ServerSPIS)
+	seqOutC     atomic.Uint32 // SA4 (UE port-s -> P-CSCF port-c, ServerSPIC)
+}
+
+// outboundSPI returns the 3GPP TS 33.203 outbound SPI for traffic originating from srcPort:
+// SA4 (ServerSPIC) for UE server port (port-s), SA1 (ServerSPIS) for UE client port (port-c).
+func (sa *IPsec3GPPSA) outboundSPI(srcPort uint16) uint32 {
+	if srcPort == sa.PortS && sa.PortS != 0 && sa.ServerSPIC != 0 {
+		return sa.ServerSPIC
+	}
+	return sa.ServerSPIS
+}
+
+// nextOutboundSeq returns the next independent ESP sequence number for the SA chosen by srcPort.
+func (sa *IPsec3GPPSA) nextOutboundSeq(srcPort uint16) uint32 {
+	if srcPort == sa.PortS && sa.PortS != 0 && sa.ServerSPIC != 0 {
+		return sa.seqOutC.Add(1)
+	}
+	return sa.seqOut.Add(1)
 }
 
 // ESPTunnel provides a pure-Go user-space RFC 4303 ESP tunnel with built-in IPv6/IPv4 UDP framing,
@@ -303,6 +321,12 @@ func (t *ESPTunnel) readLoop() {
 			case portCh <- dg:
 			default:
 			}
+			continue
+		}
+		// Only deliver UDP datagrams destined for SIP ports (localPort / PortC / PortS);
+		// silently drop trailing RTP/RTCP packets after a call closes.
+		isSIPPort := dg.dstPort == t.localPort || (innerSA != nil && (dg.dstPort == innerSA.PortC || dg.dstPort == innerSA.PortS))
+		if !isSIPPort {
 			continue
 		}
 		select {
@@ -587,7 +611,9 @@ func (t *ESPTunnel) SendTransportTCP(dstIP net.IP, srcPort, dstPort uint16, tcpS
 	} else {
 		binary.BigEndian.PutUint16(seg[16:18], tcpChecksumV6(t.localIP.To16(), dstIP.To16(), seg))
 	}
-	ipPkt, nextHdr, err := buildTransportESPPacket(t.localIP, dstIP, inner, inner.seqOut.Add(1), ipProtoTCP, seg)
+	spi := inner.outboundSPI(srcPort)
+	seq := inner.nextOutboundSeq(srcPort)
+	ipPkt, nextHdr, err := buildTransportESPPacket(t.localIP, dstIP, inner, spi, seq, ipProtoTCP, seg)
 	if err != nil {
 		return err
 	}
@@ -633,11 +659,11 @@ func buildTransportESPIPPacket(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPo
 	} else {
 		binary.BigEndian.PutUint16(udp[6:8], udpChecksumV6(srcIP.To16(), dstIP.To16(), udp))
 	}
-	return buildTransportESPPacket(srcIP, dstIP, sa, seq, ipProtoUDP, udp)
+	return buildTransportESPPacket(srcIP, dstIP, sa, sa.outboundSPI(srcPort), seq, ipProtoUDP, udp)
 }
 
-func buildTransportESPPacket(srcIP, dstIP net.IP, sa *IPsec3GPPSA, seq uint32, proto byte, transport []byte) ([]byte, byte, error) {
-	espBody, err := encryptTransportESP(sa, seq, proto, transport)
+func buildTransportESPPacket(srcIP, dstIP net.IP, sa *IPsec3GPPSA, spi, seq uint32, proto byte, transport []byte) ([]byte, byte, error) {
+	espBody, err := encryptTransportESPWithSPI(sa, spi, seq, proto, transport)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -678,6 +704,10 @@ func ipsec3gppMAC(alg string, ik []byte) (func() hash.Hash, []byte, int) {
 }
 
 func encryptTransportESP(sa *IPsec3GPPSA, seq uint32, nextHdr byte, inner []byte) ([]byte, error) {
+	return encryptTransportESPWithSPI(sa, sa.ServerSPIS, seq, nextHdr, inner)
+}
+
+func encryptTransportESPWithSPI(sa *IPsec3GPPSA, spi, seq uint32, nextHdr byte, inner []byte) ([]byte, error) {
 	hFn, authKey, icvLen := ipsec3gppMAC(sa.Alg, sa.IK)
 	if strings.EqualFold(sa.EAlg, "aes-cbc") {
 		block, err := aes.NewCipher(sa.CK)
@@ -700,7 +730,7 @@ func encryptTransportESP(sa *IPsec3GPPSA, seq uint32, nextHdr byte, inner []byte
 		ct := make([]byte, len(plain))
 		cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, plain)
 		out := make([]byte, 8+len(iv)+len(ct)+icvLen)
-		binary.BigEndian.PutUint32(out[0:4], sa.ServerSPIS)
+		binary.BigEndian.PutUint32(out[0:4], spi)
 		binary.BigEndian.PutUint32(out[4:8], seq)
 		copy(out[8:8+len(iv)], iv)
 		copy(out[8+len(iv):8+len(iv)+len(ct)], ct)
@@ -713,7 +743,7 @@ func encryptTransportESP(sa *IPsec3GPPSA, seq uint32, nextHdr byte, inner []byte
 	// ealg=null: 4-byte alignment + 12-byte ICV
 	padLen := (4 - ((len(inner) + 2) % 4)) % 4
 	out := make([]byte, 8+len(inner)+padLen+2+icvLen)
-	binary.BigEndian.PutUint32(out[0:4], sa.ServerSPIS)
+	binary.BigEndian.PutUint32(out[0:4], spi)
 	binary.BigEndian.PutUint32(out[4:8], seq)
 	copy(out[8:], inner)
 	for i := 0; i < padLen; i++ {

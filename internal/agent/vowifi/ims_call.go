@@ -270,6 +270,7 @@ func (c *Client) Answer(ctx context.Context) error {
 	pcscfPortS := c.pcscfPortS
 	portC := c.portC
 	portS := c.portS
+	imsUser := strings.SplitN(c.imsID.IMPI, "@", 2)[0]
 	c.sessMu.RUnlock()
 	if tun == nil || inner == nil {
 		return errors.New("VoWiFi 未连接")
@@ -285,8 +286,8 @@ func (c *Client) Answer(ctx context.Context) error {
 	if ac.audio == nil {
 		ac.audio = newRTPAudioPort(tun, ac.localRTPPort, ac.sdpInfo)
 	}
-	sdp := buildSDP(tun.LocalIP(), ac.localRTPPort, []byte{ac.sdpInfo.PayloadPT, rtpPayloadDTMF})
-	reply := buildInvite200OK(tun.LocalIP(), portS, ac, sdp)
+	sdp := buildSDPAnswer(tun.LocalIP(), ac.localRTPPort, []byte{ac.sdpInfo.PayloadPT, rtpPayloadDTMF}, ac.sdpInfo)
+	reply := buildInvite200OK(tun.LocalIP(), imsUser, portS, ac, sdp)
 	replyFn := ac.replyFn
 	c.callMu.Unlock()
 
@@ -354,14 +355,15 @@ func (c *Client) endCallLocked() {
 	c.notifyCallChange()
 }
 
-// handleInboundCallSIP handles INVITE, ACK, BYE, CANCEL arriving from P-CSCF.
-func (c *Client) handleInboundCallSIP(tun *ESPTunnel, inner *IPsec3GPPSA, pcscfIP net.IP, pcscfPortS, portC, portS uint16, pkt *sipPacket) {
+// handleInboundCallSIP handles INVITE, ACK, BYE, CANCEL, PRACK, UPDATE arriving from P-CSCF.
+func (c *Client) handleInboundCallSIP(tun *ESPTunnel, inner *IPsec3GPPSA, pcscfIP net.IP, pcscfPortS, portC, portS uint16, imsID IMSIdentity, pkt *sipPacket) {
+	imsUser := strings.SplitN(imsID.IMPI, "@", 2)[0]
 	switch pkt.method {
 	case "INVITE":
 		c.callMu.Lock()
 		if c.call != nil {
 			c.callMu.Unlock()
-			_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, buildSIPReply(486, "Busy Here", pkt))
+			_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, pkt.replyFn, buildSIPReply(486, "Busy Here", pkt))
 			return
 		}
 		sdpInfo, err := parseSDP(string(pkt.body))
@@ -400,7 +402,7 @@ func (c *Client) handleInboundCallSIP(tun *ESPTunnel, inner *IPsec3GPPSA, pcscfI
 
 		_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, pkt.replyFn, buildInviteReply(100, "Trying", ac))
 		require100rel := strings.Contains(strings.ToLower(pkt.first("require")), "100rel")
-		_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, pkt.replyFn, buildInviteRinging(tun.LocalIP(), portS, ac, require100rel))
+		_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, pkt.replyFn, buildInviteRinging(tun.LocalIP(), imsUser, portS, ac, require100rel))
 		c.event("info", "VoWiFi 来电："+caller)
 		c.notifyCallChange()
 
@@ -418,8 +420,8 @@ func (c *Client) handleInboundCallSIP(tun *ESPTunnel, inner *IPsec3GPPSA, pcscfI
 					if ac.audio != nil {
 						ac.audio.UpdateRemote(sdpInfo)
 					}
-					sdp := buildSDP(tun.LocalIP(), ac.localRTPPort, []byte{sdpInfo.PayloadPT, rtpPayloadDTMF})
-					reply = buildSIPReplyWithSDP(200, "OK", pkt, tun.LocalIP(), portS, sdp)
+					sdp := buildSDPAnswer(tun.LocalIP(), ac.localRTPPort, []byte{sdpInfo.PayloadPT, rtpPayloadDTMF}, sdpInfo)
+					reply = buildSIPReplyWithSDP(200, "OK", pkt, tun.LocalIP(), imsUser, portS, sdp)
 				}
 				c.callMu.Unlock()
 			}
@@ -523,8 +525,15 @@ func buildInviteReply(code int, reason string, ac *activeCall) []byte {
 	return []byte(b.String())
 }
 
-func buildInvite200OK(localIP net.IP, portS uint16, ac *activeCall, sdp string) []byte {
+func formatContactURI(user string, localIP net.IP, port uint16) string {
 	host := formatSIPHost(localIP)
+	if user != "" {
+		return fmt.Sprintf("sip:%s@%s:%d", user, host, port)
+	}
+	return fmt.Sprintf("sip:%s:%d", host, port)
+}
+
+func buildInvite200OK(localIP net.IP, user string, portS uint16, ac *activeCall, sdp string) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "SIP/2.0 200 OK\r\n")
 	for _, v := range ac.inviteVia {
@@ -535,7 +544,7 @@ func buildInvite200OK(localIP net.IP, portS uint16, ac *activeCall, sdp string) 
 	}
 	fmt.Fprintf(&b, "From: %s\r\n", ac.fromHdr)
 	fmt.Fprintf(&b, "To: %s\r\n", ac.toHdr)
-	fmt.Fprintf(&b, "Contact: <sip:%s:%d>;audio;+g.3gpp.icsi-ref=\"urn%%3Aurn-7%%3A3gpp-service.ims.icsi.mmtel\"\r\n", host, portS)
+	fmt.Fprintf(&b, "Contact: <%s>;audio;+g.3gpp.icsi-ref=\"urn%%3Aurn-7%%3A3gpp-service.ims.icsi.mmtel\"\r\n", formatContactURI(user, localIP, portS))
 	fmt.Fprintf(&b, "Call-ID: %s\r\n", ac.callID)
 	fmt.Fprintf(&b, "CSeq: %s\r\n", ac.inviteCSeq)
 	fmt.Fprintf(&b, "Content-Type: application/sdp\r\n")
@@ -544,8 +553,7 @@ func buildInvite200OK(localIP net.IP, portS uint16, ac *activeCall, sdp string) 
 	return []byte(b.String())
 }
 
-func buildInviteRinging(localIP net.IP, portS uint16, ac *activeCall, require100rel bool) []byte {
-	host := formatSIPHost(localIP)
+func buildInviteRinging(localIP net.IP, user string, portS uint16, ac *activeCall, require100rel bool) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "SIP/2.0 180 Ringing\r\n")
 	for _, v := range ac.inviteVia {
@@ -556,7 +564,7 @@ func buildInviteRinging(localIP net.IP, portS uint16, ac *activeCall, require100
 	}
 	fmt.Fprintf(&b, "From: %s\r\n", ac.fromHdr)
 	fmt.Fprintf(&b, "To: %s\r\n", ac.toHdr)
-	fmt.Fprintf(&b, "Contact: <sip:%s:%d>;audio;+g.3gpp.icsi-ref=\"urn%%3Aurn-7%%3A3gpp-service.ims.icsi.mmtel\"\r\n", host, portS)
+	fmt.Fprintf(&b, "Contact: <%s>;audio;+g.3gpp.icsi-ref=\"urn%%3Aurn-7%%3A3gpp-service.ims.icsi.mmtel\"\r\n", formatContactURI(user, localIP, portS))
 	if require100rel {
 		fmt.Fprintf(&b, "Require: 100rel\r\n")
 		fmt.Fprintf(&b, "RSeq: 1\r\n")
@@ -567,8 +575,7 @@ func buildInviteRinging(localIP net.IP, portS uint16, ac *activeCall, require100
 	return []byte(b.String())
 }
 
-func buildSIPReplyWithSDP(code int, reason string, req *sipPacket, localIP net.IP, portS uint16, sdp string) []byte {
-	host := formatSIPHost(localIP)
+func buildSIPReplyWithSDP(code int, reason string, req *sipPacket, localIP net.IP, user string, portS uint16, sdp string) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "SIP/2.0 %d %s\r\n", code, reason)
 	for _, v := range req.headers["via"] {
@@ -583,7 +590,7 @@ func buildSIPReplyWithSDP(code int, reason string, req *sipPacket, localIP net.I
 		}
 		fmt.Fprintf(&b, "To: %s\r\n", to)
 	}
-	fmt.Fprintf(&b, "Contact: <sip:%s:%d>;audio;+g.3gpp.icsi-ref=\"urn%%3Aurn-7%%3A3gpp-service.ims.icsi.mmtel\"\r\n", host, portS)
+	fmt.Fprintf(&b, "Contact: <%s>;audio;+g.3gpp.icsi-ref=\"urn%%3Aurn-7%%3A3gpp-service.ims.icsi.mmtel\"\r\n", formatContactURI(user, localIP, portS))
 	if cid := req.first("call-id"); cid != "" {
 		fmt.Fprintf(&b, "Call-ID: %s\r\n", cid)
 	}

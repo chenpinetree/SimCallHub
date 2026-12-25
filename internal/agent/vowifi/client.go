@@ -318,6 +318,10 @@ func (c *Client) runOnce(ctx context.Context, cfg Config) error {
 		if strings.Contains(msg, "ICMPv6 type=134") {
 			return
 		}
+		if strings.HasPrefix(msg, "TCP ") {
+			c.event("info", "[VoWiFi] "+msg)
+			return
+		}
 		c.event("warn", "[VoWiFi ESP] "+msg)
 	})
 	if err != nil {
@@ -407,7 +411,14 @@ func (c *Client) runOnce(ctx context.Context, cfg Config) error {
 			// Re-run session refresh cleanly without backoff gap.
 			return errPlannedRefresh
 		case dg := <-tun.udpIn:
-			c.handleInboundSIP(ctx, dg.payload, nil)
+			var udpReply func([]byte) error
+			if dg.srcPort != 0 && dg.dstPort == innerSA.PortS {
+				srcIP, dstPort, srcPort := dg.srcIP, dg.srcPort, dg.dstPort
+				udpReply = func(b []byte) error {
+					return c.sendRawProtected(tun, innerSA, srcIP, dstPort, srcPort, b)
+				}
+			}
+			c.handleInboundSIP(ctx, dg.payload, udpReply)
 		case tm := <-tun.sipTCPIn:
 			c.handleInboundSIP(ctx, tm.payload, tm.reply)
 		}
@@ -604,7 +615,7 @@ func (c *Client) handleInboundSIP(ctx context.Context, raw []byte, replyFn func(
 
 	switch pkt.method {
 	case "INVITE", "BYE", "CANCEL", "ACK", "PRACK", "UPDATE":
-		c.handleInboundCallSIP(tun, inner, pcscfIP, pcscfPortS, portC, portS, pkt)
+		c.handleInboundCallSIP(tun, inner, pcscfIP, pcscfPortS, portC, portS, imsID, pkt)
 
 	case "OPTIONS", "NOTIFY":
 		reply := buildSIPReply(200, "OK", pkt)
@@ -651,7 +662,7 @@ func (c *Client) sendSIPPacketReply(tun *ESPTunnel, inner *IPsec3GPPSA, dstIP ne
 }
 
 func (c *Client) sendRawProtected(tun *ESPTunnel, inner *IPsec3GPPSA, dstIP net.IP, dstPort, srcPort uint16, payload []byte) error {
-	ipPkt, nextHdr, err := buildTransportESPIPPacket(tun.LocalIP(), srcPort, dstIP, dstPort, inner, inner.seqOut.Add(1), payload)
+	ipPkt, nextHdr, err := buildTransportESPIPPacket(tun.LocalIP(), srcPort, dstIP, dstPort, inner, inner.nextOutboundSeq(srcPort), payload)
 	if err != nil {
 		return err
 	}
