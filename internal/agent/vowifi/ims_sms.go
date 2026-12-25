@@ -80,9 +80,10 @@ func DecodeRPMessage(data []byte) (RPMessage, error) {
 	}
 }
 
-// EncodeRPAckMS2Net builds a 3GPP TS 24.011 RP-ACK (MS -> Network) confirming MT SMS delivery.
+// EncodeRPAckMS2Net builds a 3GPP TS 24.011 §7.3.3 RP-ACK (MS -> Network) with
+// RP-User-Data carrying a 2-byte SMS-DELIVER-REPORT (TS 23.040 §9.2.2.1a).
 func EncodeRPAckMS2Net(ref byte) []byte {
-	return []byte{rpMTIAckMS2Net, ref}
+	return []byte{rpMTIAckMS2Net, ref, 0x41, 0x02, 0x00, 0x00}
 }
 
 // EncodeRPDataMS2Net builds a 3GPP TS 24.011 RP-DATA (MS -> Network) carrying an SMS-SUBMIT TPDU.

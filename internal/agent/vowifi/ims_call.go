@@ -476,7 +476,7 @@ func buildSIPInvite(localIP net.IP, portC, portS uint16, targetURI, prefURI stri
 		fmt.Fprintf(&b, "Proxy-Require: sec-agree\r\n")
 		fmt.Fprintf(&b, "Security-Verify: %s\r\n", secVerify)
 	}
-	fmt.Fprintf(&b, "P-Access-Network-Info: IEEE-802.11;i-wlan-node-id=000000000000\r\n")
+	fmt.Fprintf(&b, "P-Access-Network-Info: IEEE-802.11\r\n")
 	fmt.Fprintf(&b, "Call-ID: %s\r\n", callID)
 	fmt.Fprintf(&b, "CSeq: %d INVITE\r\n", cseq)
 	fmt.Fprintf(&b, "Content-Type: application/sdp\r\n")

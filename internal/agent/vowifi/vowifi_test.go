@@ -578,3 +578,50 @@ func TestIPsec3GPPSA4SelectionAndSDPAnswer(t *testing.T) {
 		t.Fatalf("unexpected SDP answer:\n%s", ans)
 	}
 }
+
+func TestRPAck3GPP24341AndCompactHeaders(t *testing.T) {
+	// 1. RP-ACK MS->Net includes 3GPP TS 24.011 RP-User-Data (SMS-DELIVER-REPORT)
+	ack := EncodeRPAckMS2Net(9)
+	wantAck := []byte{rpMTIAckMS2Net, 9, 0x41, 0x02, 0x00, 0x00}
+	if !bytes.Equal(ack, wantAck) {
+		t.Fatalf("EncodeRPAckMS2Net = %x, want %x", ack, wantAck)
+	}
+	dec, err := DecodeRPMessage(ack)
+	if err != nil || dec.MTI != rpMTIAckMS2Net || dec.Ref != 9 {
+		t.Fatalf("DecodeRPMessage(RP-ACK) = %+v err=%v", dec, err)
+	}
+
+	// 2. extractSIPURI + buildSIPMessage for RP-ACK uses PAI/From URI and In-Reply-To
+	pai := `"SMSC" <sip:+12063130004@msg.pc.t-mobile.com;user=phone>`
+	target := extractSIPURI(pai)
+	if target != "sip:+12063130004@msg.pc.t-mobile.com;user=phone" {
+		t.Fatalf("extractSIPURI = %q", target)
+	}
+	ip6 := net.ParseIP("2607:fc20:39c6:3bd3:ac39:90a3:4bd1:7be4")
+	msg := string(buildSIPMessage(ip6, 46768, target, "sip:+16572476453@msg.pc.t-mobile.com", []string{"<sip:orig@scscf.msg.pc.t-mobile.com:5060;lr>"}, "ipsec-3gpp;alg=hmac-sha-1-96", "ackcall1", "tag1", 12, "orig-call-id-99", ack))
+	for _, want := range []string{
+		"MESSAGE sip:+12063130004@msg.pc.t-mobile.com;user=phone SIP/2.0\r\n",
+		"To: <sip:+12063130004@msg.pc.t-mobile.com;user=phone>\r\n",
+		"In-Reply-To: orig-call-id-99\r\n",
+		"Request-Disposition: no-fork\r\n",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("RP-ACK SIP MESSAGE missing %q:\n%s", want, msg)
+		}
+	}
+
+	// 3. Compact RFC 3261 SIP headers (c, l, f, t, i)
+	rawCompact := "MESSAGE sip:310240353454717@[2607::1]:46769 SIP/2.0\r\n" +
+		"f: <sip:+12063130004@msg.pc.t-mobile.com>;tag=abc\r\n" +
+		"t: <sip:+16572476453@msg.pc.t-mobile.com>\r\n" +
+		"i: compact-cid-1\r\n" +
+		"c: application/vnd.3gpp.sms\r\n" +
+		"l: 6\r\n\r\n" + string(wantAck)
+	pkt, err := parseSIPPacket([]byte(rawCompact))
+	if err != nil {
+		t.Fatalf("parseSIPPacket compact failed: %v", err)
+	}
+	if pkt.first("content-type") != "application/vnd.3gpp.sms" || pkt.first("call-id") != "compact-cid-1" || len(pkt.body) != 6 {
+		t.Fatalf("compact header normalization failed: ct=%q cid=%q len=%d", pkt.first("content-type"), pkt.first("call-id"), len(pkt.body))
+	}
+}

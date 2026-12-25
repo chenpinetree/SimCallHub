@@ -467,7 +467,7 @@ func (c *Client) SendSMS(ctx context.Context, to, text string) error {
 		callID := randomHex(8)
 		tag := randomHex(4)
 		cseq := int(c.cseq.Add(1))
-		msg := buildSIPMessage(tun.LocalIP(), portC, imsID, prefURI, routes, secVerify, callID, tag, cseq, rpBody)
+		msg := buildSIPMessage(tun.LocalIP(), portC, "sip:"+imsID.Domain, prefURI, routes, secVerify, callID, tag, cseq, "", rpBody)
 
 		waitCh := c.registerWaiter(callID)
 		err = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, msg)
@@ -539,7 +539,7 @@ func parseSIPPacket(raw []byte) (*sipPacket, error) {
 	}
 	for _, line := range lines[1:] {
 		if k, v, ok := strings.Cut(line, ":"); ok {
-			lk := strings.ToLower(strings.TrimSpace(k))
+			lk := normalizeSIPHeader(strings.ToLower(strings.TrimSpace(k)))
 			p.headers[lk] = append(p.headers[lk], strings.TrimSpace(v))
 		}
 	}
@@ -629,6 +629,7 @@ func (c *Client) handleInboundSIP(ctx context.Context, raw []byte, replyFn func(
 		// 2. Decode 3GPP SMS-over-IP body if present.
 		ct := strings.ToLower(pkt.first("content-type"))
 		if !strings.Contains(ct, "application/vnd.3gpp.sms") || len(pkt.body) == 0 {
+			c.event("info", fmt.Sprintf("VoWiFi 收到非 3GPP 短信 SIP MESSAGE (ct=%q, %dB, from=%s)", pkt.first("content-type"), len(pkt.body), pkt.first("from")))
 			return
 		}
 		rp, err := DecodeRPMessage(pkt.body)
@@ -637,16 +638,35 @@ func (c *Client) handleInboundSIP(ctx context.Context, raw []byte, replyFn func(
 			return
 		}
 		if rp.MTI == rpMTIDataNet2MS {
+			c.event("info", fmt.Sprintf("VoWiFi 收到入站 SIP MESSAGE (RP-DATA ref=%d, %dB, from=%s)", rp.Ref, len(pkt.body), pkt.first("from")))
 			// Deliver to SimCallHub SMS store & classifier.
 			if c.opts.OnSMS != nil {
 				if err := c.opts.OnSMS(ctx, rp.HexPDU); err != nil {
 					c.event("warn", "VoWiFi 短信入库失败："+err.Error())
 				}
 			}
-			// Send RP-ACK back to P-CSCF so the carrier stops retrying.
+			// 3GPP TS 24.341 §5.3.2.4: send RP-ACK back to the IP-SM-GW URI from
+			// P-Asserted-Identity (or From) with In-Reply-To set to the RP-DATA Call-ID.
+			ackTarget := extractSIPURI(pkt.first("p-asserted-identity"))
+			if ackTarget == "" {
+				ackTarget = extractSIPURI(pkt.first("from"))
+			}
+			if ackTarget == "" {
+				ackTarget = "sip:" + imsID.Domain
+			}
+			origCallID := pkt.first("call-id")
+			ackCallID := randomHex(8)
 			ackBody := EncodeRPAckMS2Net(rp.Ref)
-			ackMsg := buildSIPMessage(tun.LocalIP(), portC, imsID, prefURI, routes, secVerify, randomHex(8), randomHex(4), int(c.cseq.Add(1)), ackBody)
-			_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, ackMsg)
+			ackMsg := buildSIPMessage(tun.LocalIP(), portC, ackTarget, prefURI, routes, secVerify, ackCallID, randomHex(4), int(c.cseq.Add(1)), origCallID, ackBody)
+			ackWait := c.registerWaiter(ackCallID)
+			if err := c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, ackMsg); err != nil {
+				c.unregisterWaiter(ackCallID)
+				c.event("warn", fmt.Sprintf("VoWiFi 发送 RP-ACK (ref=%d) 失败：%v", rp.Ref, err))
+			} else {
+				go c.watchRPAckResponse(ackCallID, rp.Ref, ackTarget, ackWait)
+			}
+		} else if rp.MTI == rpMTIErrorNet2MS {
+			c.event("warn", fmt.Sprintf("VoWiFi 收到运营商 RP-ERROR (ref=%d, cause=%d)", rp.Ref, rp.Cause))
 		}
 
 	default:
@@ -699,10 +719,59 @@ func buildSIPReply(code int, reason string, req *sipPacket) []byte {
 	return []byte(b.String())
 }
 
-func buildSIPMessage(localIP net.IP, portC uint16, imsID IMSIdentity, prefURI string, serviceRoutes []string, secVerify string, callID, fromTag string, cseq int, body []byte) []byte {
+func (c *Client) watchRPAckResponse(callID string, ref byte, target string, ch chan *sipPacket) {
+	defer c.unregisterWaiter(callID)
+	timer := time.NewTimer(8 * time.Second)
+	defer timer.Stop()
+	select {
+	case resp := <-ch:
+		if resp.statusCode >= 200 && resp.statusCode < 300 {
+			c.event("info", fmt.Sprintf("VoWiFi RP-ACK 已确认 (ref=%d, SIP %d %s)", ref, resp.statusCode, resp.statusText))
+		} else {
+			c.event("warn", fmt.Sprintf("VoWiFi RP-ACK 被拒 (ref=%d, target=%s): SIP %d %s", ref, target, resp.statusCode, resp.statusText))
+		}
+	case <-timer.C:
+		c.event("warn", fmt.Sprintf("VoWiFi 等待 RP-ACK 响应超时 (ref=%d, target=%s)", ref, target))
+	}
+}
+
+func normalizeSIPHeader(name string) string {
+	switch name {
+	case "c":
+		return "content-type"
+	case "l":
+		return "content-length"
+	case "f":
+		return "from"
+	case "t":
+		return "to"
+	case "i":
+		return "call-id"
+	case "v":
+		return "via"
+	case "m":
+		return "contact"
+	default:
+		return name
+	}
+}
+
+func extractSIPURI(header string) string {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return ""
+	}
+	if s := strings.IndexByte(header, '<'); s >= 0 {
+		if e := strings.IndexByte(header[s+1:], '>'); e >= 0 {
+			return strings.TrimSpace(header[s+1 : s+1+e])
+		}
+	}
+	return strings.TrimSpace(strings.SplitN(header, ";", 2)[0])
+}
+
+func buildSIPMessage(localIP net.IP, portC uint16, reqURI, prefURI string, serviceRoutes []string, secVerify string, callID, fromTag string, cseq int, inReplyTo string, body []byte) []byte {
 	host := formatSIPHost(localIP)
 	branch := "z9hG4bK" + randomHex(8)
-	reqURI := "sip:" + imsID.Domain
 	var b strings.Builder
 	fmt.Fprintf(&b, "MESSAGE %s SIP/2.0\r\n", reqURI)
 	fmt.Fprintf(&b, "Via: SIP/2.0/UDP %s:%d;branch=%s\r\n", host, portC, branch)
@@ -713,12 +782,16 @@ func buildSIPMessage(localIP net.IP, portC uint16, imsID IMSIdentity, prefURI st
 	fmt.Fprintf(&b, "From: <%s>;tag=%s\r\n", prefURI, fromTag)
 	fmt.Fprintf(&b, "To: <%s>\r\n", reqURI)
 	fmt.Fprintf(&b, "P-Preferred-Identity: <%s>\r\n", prefURI)
+	if inReplyTo != "" {
+		fmt.Fprintf(&b, "In-Reply-To: %s\r\n", inReplyTo)
+	}
+	fmt.Fprintf(&b, "Request-Disposition: no-fork\r\n")
 	if secVerify != "" {
 		fmt.Fprintf(&b, "Require: sec-agree\r\n")
 		fmt.Fprintf(&b, "Proxy-Require: sec-agree\r\n")
 		fmt.Fprintf(&b, "Security-Verify: %s\r\n", secVerify)
 	}
-	fmt.Fprintf(&b, "P-Access-Network-Info: IEEE-802.11;i-wlan-node-id=000000000000\r\n")
+	fmt.Fprintf(&b, "P-Access-Network-Info: IEEE-802.11\r\n")
 	fmt.Fprintf(&b, "Call-ID: %s\r\n", callID)
 	fmt.Fprintf(&b, "CSeq: %d MESSAGE\r\n", cseq)
 	fmt.Fprintf(&b, "Content-Type: application/vnd.3gpp.sms\r\n")

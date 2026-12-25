@@ -298,6 +298,10 @@ func (s *Service) saveVoWiFiSMS(ctx context.Context, hexPDU string) error {
 		if s.opts.OnMessages != nil {
 			s.opts.OnMessages(created)
 		}
+	} else if seg.Total > 1 {
+		s.note(ctx, "info", fmt.Sprintf("收到长短信分段（VoWiFi）：%s (%d/%d)", seg.Sender, seg.Seq, seg.Total))
+	} else {
+		s.note(ctx, "info", "收到重复短信（VoWiFi 已去重）："+seg.Sender)
 	}
 	return nil
 }
