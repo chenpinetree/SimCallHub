@@ -33,6 +33,7 @@ type activeCall struct {
 	localRTPPort uint16
 	sdpInfo      SDPInfo
 	audio        *RTPAudioPort
+	replyFn      func([]byte) error
 }
 
 // ActiveCall returns the current VoWiFi call as a modem.Call, or nil if idle.
@@ -286,9 +287,10 @@ func (c *Client) Answer(ctx context.Context) error {
 	}
 	sdp := buildSDP(tun.LocalIP(), ac.localRTPPort, []byte{ac.sdpInfo.PayloadPT, rtpPayloadDTMF})
 	reply := buildInvite200OK(tun.LocalIP(), portS, ac, sdp)
+	replyFn := ac.replyFn
 	c.callMu.Unlock()
 
-	if err := c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, reply); err != nil {
+	if err := c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, replyFn, reply); err != nil {
 		return err
 	}
 	c.notifyCallChange()
@@ -318,7 +320,7 @@ func (c *Client) Hangup(ctx context.Context) error {
 		case ac.incoming && ac.state == modem.CallIncoming:
 			// Reject incoming call with 603 Decline.
 			rej := buildInviteReply(603, "Decline", ac)
-			_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, rej)
+			_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, ac.replyFn, rej)
 		case !ac.incoming && (ac.state == modem.CallDialing || ac.state == modem.CallAlerting):
 			// Cancel outgoing call.
 			cseqNum, _ := strconv.Atoi(strings.Fields(ac.inviteCSeq)[0])
@@ -366,7 +368,7 @@ func (c *Client) handleInboundCallSIP(tun *ESPTunnel, inner *IPsec3GPPSA, pcscfI
 		if err != nil {
 			c.callMu.Unlock()
 			c.event("warn", fmt.Sprintf("VoWiFi 来电 SDP 协商失败：%v（对方提供：%s）", err, extractSDPRtpMaps(string(pkt.body))))
-			_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, buildSIPReply(488, "Not Acceptable Here", pkt))
+			_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, pkt.replyFn, buildSIPReply(488, "Not Acceptable Here", pkt))
 			return
 		}
 		localTag := randomHex(4)
@@ -391,18 +393,19 @@ func (c *Client) handleInboundCallSIP(tun *ESPTunnel, inner *IPsec3GPPSA, pcscfI
 			localRTPPort: rtpPort,
 			sdpInfo:      sdpInfo,
 			audio:        newRTPAudioPort(tun, rtpPort, sdpInfo),
+			replyFn:      pkt.replyFn,
 		}
 		c.call = ac
 		c.callMu.Unlock()
 
-		_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, buildInviteReply(100, "Trying", ac))
+		_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, pkt.replyFn, buildInviteReply(100, "Trying", ac))
 		require100rel := strings.Contains(strings.ToLower(pkt.first("require")), "100rel")
-		_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, buildInviteRinging(tun.LocalIP(), portS, ac, require100rel))
+		_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, pkt.replyFn, buildInviteRinging(tun.LocalIP(), portS, ac, require100rel))
 		c.event("info", "VoWiFi 来电："+caller)
 		c.notifyCallChange()
 
 	case "PRACK":
-		_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, buildSIPReply(200, "OK", pkt))
+		_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, pkt.replyFn, buildSIPReply(200, "OK", pkt))
 
 	case "UPDATE":
 		var reply []byte
@@ -424,10 +427,10 @@ func (c *Client) handleInboundCallSIP(tun *ESPTunnel, inner *IPsec3GPPSA, pcscfI
 		if reply == nil {
 			reply = buildSIPReply(200, "OK", pkt)
 		}
-		_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, reply)
+		_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, pkt.replyFn, reply)
 
 	case "BYE":
-		_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, buildSIPReply(200, "OK", pkt))
+		_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, pkt.replyFn, buildSIPReply(200, "OK", pkt))
 		c.callMu.Lock()
 		match := c.call != nil && c.call.callID == pkt.first("call-id")
 		c.callMu.Unlock()
@@ -436,13 +439,13 @@ func (c *Client) handleInboundCallSIP(tun *ESPTunnel, inner *IPsec3GPPSA, pcscfI
 		}
 
 	case "CANCEL":
-		_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, buildSIPReply(200, "OK", pkt))
+		_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, pkt.replyFn, buildSIPReply(200, "OK", pkt))
 		c.callMu.Lock()
 		ac := c.call
 		match := ac != nil && ac.callID == pkt.first("call-id")
 		c.callMu.Unlock()
 		if match {
-			_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, buildInviteReply(487, "Request Terminated", ac))
+			_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, ac.replyFn, buildInviteReply(487, "Request Terminated", ac))
 			c.endCallLocked()
 		}
 

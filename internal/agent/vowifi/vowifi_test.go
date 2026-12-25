@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -426,5 +427,92 @@ func TestIPv6FragmentReassembly(t *testing.T) {
 	dg, ok := parseUDPIPPacketWithFragLog(ipProtoIPv6, buildFrag(0, true, udp[:split]), nil, reasm, nil)
 	if !ok || dg.dstPort != 37322 || !bytes.Equal(dg.payload, payload) {
 		t.Fatalf("reassembly mismatch: ok=%v len=%d", ok, len(dg.payload))
+	}
+}
+
+func TestSIPOverTCPHandshakeAndFraming(t *testing.T) {
+	pcscfIP := net.ParseIP("fd00:976a:c202:1809::5")
+	ueIP := net.ParseIP("2607:fc20:bf69:2f57:ac39:d5fa:986a:780c")
+	var sentToPCSCF [][]byte
+	var receivedSIP [][]byte
+	var replyFn func([]byte) error
+
+	mgr := newSIPTCPManager(
+		func(dstIP net.IP, srcPort, dstPort uint16, tcpSegment []byte) error {
+			if !dstIP.Equal(pcscfIP) || srcPort != 37322 || dstPort != 55000 {
+				t.Fatalf("unexpected TCP reply tuple dst=%s srcPort=%d dstPort=%d", dstIP, srcPort, dstPort)
+			}
+			sentToPCSCF = append(sentToPCSCF, append([]byte(nil), tcpSegment...))
+			return nil
+		},
+		func(msg tcpMsg) {
+			receivedSIP = append(receivedSIP, msg.payload)
+			replyFn = msg.reply
+		},
+		nil,
+	)
+
+	// 1. P-CSCF sends TCP SYN wrapped inside inner ipsec-3gpp ESP
+	sa := &IPsec3GPPSA{
+		ClientSPIC: 1001, ClientSPIS: 1002,
+		ServerSPIC: 2001, ServerSPIS: 2002,
+		PortC: 37321, PortS: 37322,
+		Alg: "hmac-sha-1-96", EAlg: "null",
+		IK: bytes.Repeat([]byte{0x55}, 16),
+		CK: bytes.Repeat([]byte{0x66}, 16),
+	}
+	synSeg := buildTCPSegment(55000, 37322, 1000, 0, tcpSYN, false, nil)
+	synESP, err := encryptTransportESP(&IPsec3GPPSA{
+		ServerSPIS: sa.ClientSPIS, Alg: sa.Alg, EAlg: sa.EAlg, IK: sa.IK, CK: sa.CK,
+	}, 1, ipProtoTCP, synSeg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Build IPv6 outer packet carrying inner ESP
+	ip6 := make([]byte, 40+len(synESP))
+	ip6[0] = 0x60
+	binary.BigEndian.PutUint16(ip6[4:6], uint16(len(synESP)))
+	ip6[6] = ipProtoESP
+	ip6[7] = 64
+	copy(ip6[8:24], pcscfIP.To16())
+	copy(ip6[24:40], ueIP.To16())
+	copy(ip6[40:], synESP)
+
+	parseUDPIPPacketWithTCP(ipProtoIPv6, ip6, sa, nil, mgr, nil)
+	if len(sentToPCSCF) != 1 || (sentToPCSCF[0][13]&(tcpSYN|tcpACK)) != (tcpSYN|tcpACK) {
+		t.Fatalf("expected SYN+ACK reply, got %d packets", len(sentToPCSCF))
+	}
+
+	// 2. P-CSCF sends a large 1850B INVITE split across two TCP segments (out-of-order test)
+	sdp := strings.Repeat("a=rtpmap:96 AMR-WB/16000\r\n", 50)
+	inv := "INVITE sip:+16572476453@2607::1:37322 SIP/2.0\r\n" +
+		"Via: SIP/2.0/TCP [fd00:976a:c202:1809::5]:5060;branch=z9hG4bK123\r\n" +
+		"Call-ID: bigcall123\r\n" +
+		"CSeq: 1 INVITE\r\n" +
+		"Content-Type: application/sdp\r\n" +
+		"Content-Length: " + strconv.Itoa(len(sdp)) + "\r\n\r\n" + sdp
+	if len(inv) < 1500 {
+		t.Fatalf("expected large INVITE, got %d", len(inv))
+	}
+	part1 := []byte(inv[:900])
+	part2 := []byte(inv[900:])
+	mgr.handlePacket(pcscfIP, buildTCPSegment(55000, 37322, 1001+900, 0, tcpPSH|tcpACK, false, part2))
+	if len(receivedSIP) != 0 {
+		t.Fatalf("expected 0 frames before first segment arrives")
+	}
+	mgr.handlePacket(pcscfIP, buildTCPSegment(55000, 37322, 1001, 0, tcpACK, false, part1))
+	if len(receivedSIP) != 1 || string(receivedSIP[0]) != inv {
+		t.Fatalf("expected 1 complete INVITE (%dB), got %d frames", len(inv), len(receivedSIP))
+	}
+
+	// 3. Reply 180 Ringing back over the same TCP connection
+	if replyFn == nil {
+		t.Fatal("missing TCP replyFn")
+	}
+	if err := replyFn([]byte("SIP/2.0 180 Ringing\r\nContent-Length: 0\r\n\r\n")); err != nil {
+		t.Fatalf("replyFn failed: %v", err)
+	}
+	if len(sentToPCSCF) < 3 {
+		t.Fatalf("expected SYN+ACK, ACK, and 180 Ringing TCP segment, got %d", len(sentToPCSCF))
 	}
 }

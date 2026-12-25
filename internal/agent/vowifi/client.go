@@ -407,7 +407,9 @@ func (c *Client) runOnce(ctx context.Context, cfg Config) error {
 			// Re-run session refresh cleanly without backoff gap.
 			return errPlannedRefresh
 		case dg := <-tun.udpIn:
-			c.handleInboundSIP(ctx, dg.payload)
+			c.handleInboundSIP(ctx, dg.payload, nil)
+		case tm := <-tun.sipTCPIn:
+			c.handleInboundSIP(ctx, tm.payload, tm.reply)
 		}
 	}
 }
@@ -491,6 +493,7 @@ type sipPacket struct {
 	statusText string
 	headers    map[string][]string
 	body       []byte
+	replyFn    func([]byte) error
 }
 
 func parseSIPPacket(raw []byte) (*sipPacket, error) {
@@ -559,12 +562,13 @@ func (c *Client) unregisterWaiter(callID string) {
 	c.waitMu.Unlock()
 }
 
-func (c *Client) handleInboundSIP(ctx context.Context, raw []byte) {
+func (c *Client) handleInboundSIP(ctx context.Context, raw []byte, replyFn func([]byte) error) {
 	pkt, err := parseSIPPacket(raw)
 	if err != nil {
 		c.event("warn", fmt.Sprintf("VoWiFi 收到无法解析的 SIP 包 (%dB): %v", len(raw), err))
 		return
 	}
+	pkt.replyFn = replyFn
 	if pkt.isResponse {
 		callID := pkt.first("call-id")
 		c.waitMu.Lock()
@@ -575,7 +579,7 @@ func (c *Client) handleInboundSIP(ctx context.Context, raw []byte) {
 			case ch <- pkt:
 			default:
 			}
-		} else if pkt.statusCode != 200 {
+		} else if pkt.statusCode != 200 && pkt.statusCode != 481 {
 			c.event("info", fmt.Sprintf("VoWiFi 收到未匹配会话的 SIP 响应: %d %s", pkt.statusCode, pkt.statusText))
 		}
 		return
@@ -604,12 +608,12 @@ func (c *Client) handleInboundSIP(ctx context.Context, raw []byte) {
 
 	case "OPTIONS", "NOTIFY":
 		reply := buildSIPReply(200, "OK", pkt)
-		_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, reply)
+		_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, pkt.replyFn, reply)
 
 	case "MESSAGE":
 		// 1. Immediately acknowledge SIP MESSAGE with 200 OK.
 		reply := buildSIPReply(200, "OK", pkt)
-		_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, reply)
+		_ = c.sendSIPPacketReply(tun, inner, pcscfIP, pcscfPortS, portC, pkt.replyFn, reply)
 
 		// 2. Decode 3GPP SMS-over-IP body if present.
 		ct := strings.ToLower(pkt.first("content-type"))
@@ -637,6 +641,13 @@ func (c *Client) handleInboundSIP(ctx context.Context, raw []byte) {
 	default:
 		c.event("info", fmt.Sprintf("VoWiFi 收到未处理的 SIP 请求: %s (%dB)", pkt.method, len(raw)))
 	}
+}
+
+func (c *Client) sendSIPPacketReply(tun *ESPTunnel, inner *IPsec3GPPSA, dstIP net.IP, dstPort, srcPort uint16, replyFn func([]byte) error, payload []byte) error {
+	if replyFn != nil {
+		return replyFn(payload)
+	}
+	return c.sendRawProtected(tun, inner, dstIP, dstPort, srcPort, payload)
 }
 
 func (c *Client) sendRawProtected(tun *ESPTunnel, inner *IPsec3GPPSA, dstIP net.IP, dstPort, srcPort uint16, payload []byte) error {

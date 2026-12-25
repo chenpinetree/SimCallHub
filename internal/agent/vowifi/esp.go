@@ -60,6 +60,8 @@ type ESPTunnel struct {
 	inner    *IPsec3GPPSA
 	udpPorts map[uint16]chan udpDatagram
 	udpIn    chan udpDatagram
+	sipTCPIn chan tcpMsg
+	tcpMgr   *sipTCPManager
 	done     chan struct{}
 	frag     *ipv6FragReassembler
 }
@@ -98,9 +100,16 @@ func NewESPTunnel(sa *EstablishedSA, logf func(string, ...any)) (*ESPTunnel, err
 		logf:      logf,
 		udpPorts:  make(map[uint16]chan udpDatagram),
 		udpIn:     make(chan udpDatagram, 32),
+		sipTCPIn:  make(chan tcpMsg, 32),
 		done:      make(chan struct{}),
 		frag:      newIPv6FragReassembler(),
 	}
+	t.tcpMgr = newSIPTCPManager(t.SendTransportTCP, func(msg tcpMsg) {
+		select {
+		case t.sipTCPIn <- msg:
+		default:
+		}
+	}, logf)
 	go t.readLoop()
 	return t, nil
 }
@@ -282,7 +291,7 @@ func (t *ESPTunnel) readLoop() {
 		t.mu.Lock()
 		innerSA := t.inner
 		t.mu.Unlock()
-		dg, ok := parseUDPIPPacketWithFragLog(nextHdr, innerIP, innerSA, t.frag, t.logf)
+		dg, ok := parseUDPIPPacketWithTCP(nextHdr, innerIP, innerSA, t.frag, t.tcpMgr, t.logf)
 		if !ok {
 			continue
 		}
@@ -461,6 +470,10 @@ func parseUDPIPPacketWithInnerLog(nextHdr byte, ip []byte, inner *IPsec3GPPSA, l
 }
 
 func parseUDPIPPacketWithFragLog(nextHdr byte, ip []byte, inner *IPsec3GPPSA, frag *ipv6FragReassembler, logf func(string, ...any)) (udpDatagram, bool) {
+	return parseUDPIPPacketWithTCP(nextHdr, ip, inner, frag, nil, logf)
+}
+
+func parseUDPIPPacketWithTCP(nextHdr byte, ip []byte, inner *IPsec3GPPSA, frag *ipv6FragReassembler, tcpMgr *sipTCPManager, logf func(string, ...any)) (udpDatagram, bool) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
@@ -497,12 +510,12 @@ func parseUDPIPPacketWithFragLog(nextHdr byte, ip []byte, inner *IPsec3GPPSA, fr
 				logf("inner ESP decrypt failed (spi=0x%08x, want 0x%08x/0x%08x): %v", gotSPI, inner.ClientSPIC, inner.ClientSPIS, err)
 				return udpDatagram{}, false
 			}
-			if decProto != ipProtoUDP {
-				logf("inner ESP decrypted non-UDP proto=%d (%dB)", decProto, len(decBody))
-				return udpDatagram{}, false
-			}
 			proto = decProto
 			body = decBody
+		}
+		if proto == ipProtoTCP && tcpMgr != nil {
+			tcpMgr.handlePacket(srcIP, body)
+			return udpDatagram{}, false
 		}
 		if proto != ipProtoUDP || len(body) < 8 {
 			if proto == 58 && len(body) >= 4 {
@@ -532,12 +545,16 @@ func parseUDPIPPacketWithFragLog(nextHdr byte, ip []byte, inner *IPsec3GPPSA, fr
 		body := ip[ihl:]
 		if proto == ipProtoESP && inner != nil {
 			decProto, decBody, err := decryptTransportESP(inner, body)
-			if err != nil || decProto != ipProtoUDP {
+			if err != nil {
 				logf("inner IPv4 ESP decrypt failed: %v", err)
 				return udpDatagram{}, false
 			}
 			proto = decProto
 			body = decBody
+		}
+		if proto == ipProtoTCP && tcpMgr != nil {
+			tcpMgr.handlePacket(srcIP, body)
+			return udpDatagram{}, false
 		}
 		if proto != ipProtoUDP || len(body) < 8 {
 			return udpDatagram{}, false
@@ -554,6 +571,54 @@ func parseUDPIPPacketWithFragLog(nextHdr byte, ip []byte, inner *IPsec3GPPSA, fr
 	}
 }
 
+// SendTransportTCP wraps a TCP segment (with checksum computed) in inner ipsec-3gpp ESP and outer ePDG ESP.
+func (t *ESPTunnel) SendTransportTCP(dstIP net.IP, srcPort, dstPort uint16, tcpSegment []byte) error {
+	t.mu.Lock()
+	inner := t.inner
+	t.mu.Unlock()
+	if inner == nil {
+		return errors.New("no inner ipsec-3gpp SA for TCP")
+	}
+	seg := append([]byte(nil), tcpSegment...)
+	seg[16], seg[17] = 0, 0
+	isV4 := t.localIP.To4() != nil && dstIP.To4() != nil
+	if isV4 {
+		binary.BigEndian.PutUint16(seg[16:18], tcpChecksumV4(t.localIP.To4(), dstIP.To4(), seg))
+	} else {
+		binary.BigEndian.PutUint16(seg[16:18], tcpChecksumV6(t.localIP.To16(), dstIP.To16(), seg))
+	}
+	ipPkt, nextHdr, err := buildTransportESPPacket(t.localIP, dstIP, inner, inner.seqOut.Add(1), ipProtoTCP, seg)
+	if err != nil {
+		return err
+	}
+	espPkt, err := EncryptESP(t.sa.ESPConfig, t.seqOut.Add(1), nextHdr, ipPkt)
+	if err != nil {
+		return err
+	}
+	_, err = t.sa.Conn.WriteToUDP(espPkt, t.sa.RemoteAddr)
+	return err
+}
+
+func tcpChecksumV4(src4, dst4, tcp []byte) uint16 {
+	pseudo := make([]byte, 12+len(tcp))
+	copy(pseudo[0:4], src4)
+	copy(pseudo[4:8], dst4)
+	pseudo[9] = ipProtoTCP
+	binary.BigEndian.PutUint16(pseudo[10:12], uint16(len(tcp)))
+	copy(pseudo[12:], tcp)
+	return ipChecksum(pseudo)
+}
+
+func tcpChecksumV6(src16, dst16, tcp []byte) uint16 {
+	pseudo := make([]byte, 40+len(tcp))
+	copy(pseudo[0:16], src16)
+	copy(pseudo[16:32], dst16)
+	binary.BigEndian.PutUint32(pseudo[32:36], uint32(len(tcp)))
+	pseudo[39] = ipProtoTCP
+	copy(pseudo[40:], tcp)
+	return ipChecksum(pseudo)
+}
+
 // buildTransportESPIPPacket wraps a UDP segment in 3GPP TS 33.203 transport-mode ESP inside IPv6 or IPv4.
 func buildTransportESPIPPacket(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPort uint16, sa *IPsec3GPPSA, seq uint32, payload []byte) ([]byte, byte, error) {
 	udpLen := 8 + len(payload)
@@ -563,18 +628,20 @@ func buildTransportESPIPPacket(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPo
 	binary.BigEndian.PutUint16(udp[4:6], uint16(udpLen))
 	copy(udp[8:], payload)
 
-	isV4 := srcIP.To4() != nil && dstIP.To4() != nil
-	if isV4 {
+	if srcIP.To4() != nil && dstIP.To4() != nil {
 		binary.BigEndian.PutUint16(udp[6:8], udpChecksumV4(srcIP.To4(), dstIP.To4(), udp))
 	} else {
 		binary.BigEndian.PutUint16(udp[6:8], udpChecksumV6(srcIP.To16(), dstIP.To16(), udp))
 	}
+	return buildTransportESPPacket(srcIP, dstIP, sa, seq, ipProtoUDP, udp)
+}
 
-	espBody, err := encryptTransportESP(sa, seq, ipProtoUDP, udp)
+func buildTransportESPPacket(srcIP, dstIP net.IP, sa *IPsec3GPPSA, seq uint32, proto byte, transport []byte) ([]byte, byte, error) {
+	espBody, err := encryptTransportESP(sa, seq, proto, transport)
 	if err != nil {
 		return nil, 0, err
 	}
-	if isV4 {
+	if srcIP.To4() != nil && dstIP.To4() != nil {
 		totalLen := 20 + len(espBody)
 		ip := make([]byte, totalLen)
 		ip[0] = 0x45

@@ -135,6 +135,7 @@ type RTPAudioPort struct {
 	localPort uint16
 	inCh      <-chan udpDatagram
 	unreg     func()
+	rtcpUnreg func()
 
 	mu         sync.RWMutex
 	remoteIP   net.IP
@@ -153,6 +154,18 @@ type RTPAudioPort struct {
 
 func newRTPAudioPort(tun *ESPTunnel, localPort uint16, info SDPInfo) *RTPAudioPort {
 	inCh, unreg := tun.RegisterUDPPort(localPort)
+	// Absorb RTCP on localPort+1 so 52B RTCP reports do not hit the SIP parser.
+	rtcpCh, rtcpUnreg := tun.RegisterUDPPort(localPort + 1)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-rtcpCh:
+			}
+		}
+	}()
 	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return &RTPAudioPort{
@@ -160,12 +173,13 @@ func newRTPAudioPort(tun *ESPTunnel, localPort uint16, info SDPInfo) *RTPAudioPo
 		localPort:  localPort,
 		inCh:       inCh,
 		unreg:      unreg,
+		rtcpUnreg:  rtcpUnreg,
 		remoteIP:   info.RemoteIP,
 		remotePort: info.RemotePort,
 		pt:         info.PayloadPT,
 		dtmfPT:     info.DTMFPT,
 		ssrc:       binary.BigEndian.Uint32(b[:]),
-		done:       make(chan struct{}),
+		done:       done,
 	}
 }
 
@@ -288,6 +302,9 @@ func (p *RTPAudioPort) Close() error {
 	close(p.done)
 	if p.unreg != nil {
 		p.unreg()
+	}
+	if p.rtcpUnreg != nil {
+		p.rtcpUnreg()
 	}
 	return nil
 }
