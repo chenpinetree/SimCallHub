@@ -444,7 +444,11 @@ func parseUDPIPPacketWithInnerLog(nextHdr byte, ip []byte, inner *IPsec3GPPSA, l
 			body = decBody
 		}
 		if proto != ipProtoUDP || len(body) < 8 {
-			logf("ignoring inbound IPv6 proto=%d (%dB) from %s", proto, len(body), srcIP)
+			if proto == 58 && len(body) >= 4 {
+				logf("inbound ICMPv6 type=%d code=%d (%dB) from %s", body[0], body[1], len(body), srcIP)
+			} else {
+				logf("ignoring inbound IPv6 proto=%d (%dB) from %s", proto, len(body), srcIP)
+			}
 			return udpDatagram{}, false
 		}
 		srcPort := binary.BigEndian.Uint16(body[0:2])

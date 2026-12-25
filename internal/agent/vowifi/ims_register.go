@@ -48,8 +48,8 @@ func ProbeIMSRegister(ctx context.Context, tun *ESPTunnel, imsID IMSIdentity, si
 	}
 
 	const pcscfPort = 5060
-	callID := randomHex(12) + "@" + formatSIPHost(tun.LocalIP())
-	fromTag := randomHex(6)
+	callID := randomHex(8)
+	fromTag := randomHex(4)
 	cseq := 1
 
 	// Allocate client SPIs and ports for 3GPP TS 33.203 sec-agree (ipsec-3gpp).
@@ -100,6 +100,7 @@ func ProbeIMSRegister(ctx context.Context, tun *ESPTunnel, imsID IMSIdentity, si
 			return res, errors.New("401 Unauthorized missing WWW-Authenticate header")
 		}
 		params := parseDigestParams(wwwAuth)
+		logf("<- 401 Digest: alg=%s qop=%s realm=%s", params["algorithm"], params["qop"], params["realm"])
 		nonceB64 := params["nonce"]
 		realm := params["realm"]
 		if realm == "" {
@@ -179,8 +180,11 @@ func ProbeIMSRegister(ctx context.Context, tun *ESPTunnel, imsID IMSIdentity, si
 
 		regNext := buildIMSRegister(tun.LocalIP(), portC, portS, imsID, callID, fromTag, cseq, authHdr, secClient, secServerRaw)
 		if useInnerSA != nil {
+			logf("-> SIP REGISTER #%d payload=%dB via ipsec-3gpp (port %d -> %d, alg=%s ealg=%s spi-s=%d)",
+				cseq, len(regNext), portC, dstPort, useInnerSA.Alg, useInnerSA.EAlg, useInnerSA.ServerSPIS)
 			rawResp, err = tun.SendRecvIPsec3GPPUDP(ctx, pcscfIP, dstPort, portC, []byte(regNext))
 		} else {
+			logf("-> SIP REGISTER #%d payload=%dB (unprotected)", cseq, len(regNext))
 			rawResp, err = tun.SendRecvUDP(ctx, pcscfIP, dstPort, []byte(regNext))
 		}
 		if err != nil {
@@ -220,10 +224,7 @@ func formatSIPHost(ip net.IP) string {
 }
 
 func buildSecurityClientHeader(spiC, spiS uint32, portC, portS uint16) string {
-	return strings.Join([]string{
-		fmt.Sprintf("ipsec-3gpp;prot=esp;mod=trans;spi-c=%d;spi-s=%d;port-c=%d;port-s=%d;alg=hmac-sha-1-96;ealg=aes-cbc", spiC, spiS, portC, portS),
-		fmt.Sprintf("ipsec-3gpp;prot=esp;mod=trans;spi-c=%d;spi-s=%d;port-c=%d;port-s=%d;alg=hmac-sha-1-96;ealg=null", spiC, spiS, portC, portS),
-	}, ", ")
+	return fmt.Sprintf("ipsec-3gpp;prot=esp;mod=trans;spi-c=%d;spi-s=%d;port-c=%d;port-s=%d;alg=hmac-sha-1-96;ealg=aes-cbc", spiC, spiS, portC, portS)
 }
 
 type secServerParams struct {
@@ -329,7 +330,6 @@ func buildIMSRegister(localIP net.IP, portC, portS uint16, imsID IMSIdentity, ca
 		fmt.Fprintf(&b, "Security-Verify: %s\r\n", secVerify)
 	}
 	fmt.Fprintf(&b, "P-Access-Network-Info: IEEE-802.11;i-wlan-node-id=000000000000\r\n")
-	fmt.Fprintf(&b, "User-Agent: SimCallHub-IMS/1.0\r\n")
 	fmt.Fprintf(&b, "Content-Length: 0\r\n\r\n")
 	return b.String()
 }
