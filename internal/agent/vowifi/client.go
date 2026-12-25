@@ -408,6 +408,7 @@ func (c *Client) SendSMS(ctx context.Context, to, text string) error {
 	imsID := c.imsID
 	prefURI := c.associatedURI
 	routes := append([]string(nil), c.serviceRoutes...)
+	secVerify := c.secVerify
 	c.sessMu.RUnlock()
 
 	if tun == nil || inner == nil {
@@ -430,7 +431,7 @@ func (c *Client) SendSMS(ctx context.Context, to, text string) error {
 		callID := randomHex(8)
 		tag := randomHex(4)
 		cseq := int(c.cseq.Add(1))
-		msg := buildSIPMessage(tun.LocalIP(), portC, imsID, prefURI, routes, callID, tag, cseq, rpBody)
+		msg := buildSIPMessage(tun.LocalIP(), portC, imsID, prefURI, routes, secVerify, callID, tag, cseq, rpBody)
 
 		waitCh := c.registerWaiter(callID)
 		err = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, msg)
@@ -564,6 +565,7 @@ func (c *Client) handleInboundSIP(ctx context.Context, raw []byte) {
 	imsID := c.imsID
 	prefURI := c.associatedURI
 	routes := append([]string(nil), c.serviceRoutes...)
+	secVerify := c.secVerify
 	c.sessMu.RUnlock()
 	if tun == nil || inner == nil {
 		return
@@ -598,7 +600,7 @@ func (c *Client) handleInboundSIP(ctx context.Context, raw []byte) {
 			}
 			// Send RP-ACK back to P-CSCF so the carrier stops retrying.
 			ackBody := EncodeRPAckMS2Net(rp.Ref)
-			ackMsg := buildSIPMessage(tun.LocalIP(), portC, imsID, prefURI, routes, randomHex(8), randomHex(4), int(c.cseq.Add(1)), ackBody)
+			ackMsg := buildSIPMessage(tun.LocalIP(), portC, imsID, prefURI, routes, secVerify, randomHex(8), randomHex(4), int(c.cseq.Add(1)), ackBody)
 			_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, ackMsg)
 		}
 	}
@@ -642,7 +644,7 @@ func buildSIPReply(code int, reason string, req *sipPacket) []byte {
 	return []byte(b.String())
 }
 
-func buildSIPMessage(localIP net.IP, portC uint16, imsID IMSIdentity, prefURI string, serviceRoutes []string, callID, fromTag string, cseq int, body []byte) []byte {
+func buildSIPMessage(localIP net.IP, portC uint16, imsID IMSIdentity, prefURI string, serviceRoutes []string, secVerify string, callID, fromTag string, cseq int, body []byte) []byte {
 	host := formatSIPHost(localIP)
 	branch := "z9hG4bK" + randomHex(8)
 	reqURI := "sip:" + imsID.Domain
@@ -656,6 +658,12 @@ func buildSIPMessage(localIP net.IP, portC uint16, imsID IMSIdentity, prefURI st
 	fmt.Fprintf(&b, "From: <%s>;tag=%s\r\n", prefURI, fromTag)
 	fmt.Fprintf(&b, "To: <%s>\r\n", reqURI)
 	fmt.Fprintf(&b, "P-Preferred-Identity: <%s>\r\n", prefURI)
+	if secVerify != "" {
+		fmt.Fprintf(&b, "Require: sec-agree\r\n")
+		fmt.Fprintf(&b, "Proxy-Require: sec-agree\r\n")
+		fmt.Fprintf(&b, "Security-Verify: %s\r\n", secVerify)
+	}
+	fmt.Fprintf(&b, "P-Access-Network-Info: IEEE-802.11;i-wlan-node-id=000000000000\r\n")
 	fmt.Fprintf(&b, "Call-ID: %s\r\n", callID)
 	fmt.Fprintf(&b, "CSeq: %d MESSAGE\r\n", cseq)
 	fmt.Fprintf(&b, "Content-Type: application/vnd.3gpp.sms\r\n")
