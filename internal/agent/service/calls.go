@@ -173,6 +173,11 @@ func (s *Service) updateCalls(ctx context.Context, m *modem.Modem) error {
 	if err != nil {
 		return err
 	}
+	if s.vowifi != nil {
+		if vc := s.vowifi.ActiveCall(); vc != nil {
+			calls = append(calls, *vc)
+		}
+	}
 	cs := &s.calls
 	if cs.tracked == nil {
 		cs.tracked = map[int]*trackedCall{}
@@ -269,7 +274,7 @@ func (s *Service) updateCalls(ctx context.Context, m *modem.Modem) error {
 	})
 	if active || earlyOutgoing {
 		s.startAudio(ctx, m)
-		if active && s.shouldRecoverAudio() {
+		if active && (s.vowifi == nil || !s.vowifi.HasCall()) && s.shouldRecoverAudio() {
 			s.recoverAudio(ctx, m)
 		}
 		if active && forAI != nil && s.audioRunning() {
@@ -374,6 +379,8 @@ func (s *Service) canCall() error {
 		return errors.New("设备已停用，请先在设备页启用")
 	case snap.Modem.SIM != modem.SIMReady:
 		return ErrNotReady
+	case s.VoWiFiRegistered():
+		return nil
 	case !snap.Modem.Registered:
 		return errors.New("还没有注册到网络，暂时无法通话")
 	}
@@ -393,6 +400,12 @@ func (s *Service) Dial(ctx context.Context, number string) error {
 		if len(s.calls.tracked) > 0 {
 			return ErrCallBusy
 		}
+		if s.VoWiFiRegistered() {
+			if err := s.vowifi.Dial(ctx, number); err != nil {
+				return err
+			}
+			return s.updateCalls(ctx, m)
+		}
 		s.enableVoice(ctx, m)
 		if err := m.Dial(ctx, number); err != nil {
 			return friendly(err)
@@ -409,6 +422,13 @@ func (s *Service) Answer(ctx context.Context) error {
 			return errors.New("没有正在响铃的来电")
 		}
 		t.aiAt = time.Time{}
+		if s.vowifi != nil && s.vowifi.HasRingingCall() {
+			if err := s.vowifi.Answer(ctx); err != nil {
+				return err
+			}
+			t.stopRinging()
+			return s.updateCalls(ctx, m)
+		}
 		s.enableVoice(ctx, m)
 		if err := m.Answer(ctx); err != nil {
 			return friendly(err)
@@ -427,6 +447,12 @@ func (s *Service) Hangup(ctx context.Context) error {
 				t.stopRinging()
 			}
 		}
+		if s.vowifi != nil && s.vowifi.HasCall() {
+			if err := s.vowifi.Hangup(ctx); err != nil {
+				return err
+			}
+			return s.updateCalls(ctx, m)
+		}
 		if err := m.Hangup(ctx); err != nil {
 			return friendly(err)
 		}
@@ -436,6 +462,9 @@ func (s *Service) Hangup(ctx context.Context) error {
 
 // SendDTMF plays a key tone into the active call.
 func (s *Service) SendDTMF(ctx context.Context, key string) error {
+	if s.vowifi != nil && s.vowifi.HasCall() {
+		return s.vowifi.SendDTMF(key)
+	}
 	return s.Do(ctx, func(ctx context.Context, m *modem.Modem) error {
 		return friendly(m.SendDTMF(ctx, key))
 	})
@@ -618,12 +647,18 @@ func (s *Service) startAudio(ctx context.Context, m *modem.Modem) {
 	if running {
 		return
 	}
-	s.enableVoice(ctx, m)
-	open := s.opts.OpenAudio
-	if open == nil {
-		open = func() (io.ReadWriteCloser, error) { return transport.OpenAudio(s.opts.Transport, s.port) }
+	var port io.ReadWriteCloser
+	var err error
+	if s.vowifi != nil && s.vowifi.HasCall() {
+		port, err = s.vowifi.OpenAudio()
+	} else {
+		s.enableVoice(ctx, m)
+		open := s.opts.OpenAudio
+		if open == nil {
+			open = func() (io.ReadWriteCloser, error) { return transport.OpenAudio(s.opts.Transport, s.port) }
+		}
+		port, err = open()
 	}
-	port, err := open()
 	if err != nil {
 		s.update(func(snap *Snapshot) {
 			snap.Audio = AudioState{Error: "无法打开通话音频口：" + err.Error(), Listeners: snap.Audio.Listeners}

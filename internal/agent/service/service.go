@@ -185,6 +185,15 @@ func New(opts Options, st *store.Store, log *slog.Logger) *Service {
 		OnSMS: func(ctx context.Context, hexPDU string) error {
 			return s.saveVoWiFiSMS(ctx, hexPDU)
 		},
+		OnCallChange: func() {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = s.Do(ctx, func(ctx context.Context, m *modem.Modem) error {
+					return s.updateCalls(ctx, m)
+				})
+			}()
+		},
 		OnStatus: func(st vowifi.Status) {
 			s.update(func(snap *Snapshot) {
 				snap.VoWiFi = st

@@ -53,6 +53,8 @@ type ClientOptions struct {
 	WithAT func(ctx context.Context, fn func(context.Context, ATRunner) error) error
 	// OnSMS is invoked when an incoming SMS-over-IP (RP-DATA) delivers a decoded hex PDU.
 	OnSMS func(ctx context.Context, hexPDU string) error
+	// OnCallChange is invoked whenever a VoWiFi call starts, rings, answers, or ends.
+	OnCallChange func()
 	// OnStatus is called whenever Status changes.
 	OnStatus func(Status)
 	// OnEvent records operational logs.
@@ -90,6 +92,10 @@ type Client struct {
 	// Pending SIP response waiters keyed by Call-ID.
 	waitMu  sync.Mutex
 	waiters map[string]chan *sipPacket
+
+	// Active voice call state (protected by callMu).
+	callMu sync.Mutex
+	call   *activeCall
 }
 
 // NewClient creates a stopped VoWiFi client. Call ApplyConfig to start or update it.
@@ -391,6 +397,7 @@ func (c *Client) runOnce(ctx context.Context, cfg Config) error {
 }
 
 func (c *Client) clearSession() {
+	c.endCallLocked()
 	c.sessMu.Lock()
 	c.tun = nil
 	c.innerSA = nil
@@ -562,6 +569,7 @@ func (c *Client) handleInboundSIP(ctx context.Context, raw []byte) {
 	pcscfIP := c.pcscfIP
 	pcscfPortS := c.pcscfPortS
 	portC := c.portC
+	portS := c.portS
 	imsID := c.imsID
 	prefURI := c.associatedURI
 	routes := append([]string(nil), c.serviceRoutes...)
@@ -572,6 +580,9 @@ func (c *Client) handleInboundSIP(ctx context.Context, raw []byte) {
 	}
 
 	switch pkt.method {
+	case "INVITE", "BYE", "CANCEL", "ACK":
+		c.handleInboundCallSIP(tun, inner, pcscfIP, pcscfPortS, portC, portS, pkt)
+
 	case "OPTIONS", "NOTIFY":
 		reply := buildSIPReply(200, "OK", pkt)
 		_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, reply)

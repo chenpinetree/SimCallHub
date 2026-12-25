@@ -744,11 +744,11 @@ function VoWiFiProbeCard({ d }: { d: DeviceStatus }) {
         icon={Wifi}
         title={
           <span className="flex flex-wrap items-center gap-2">
-            VoWiFi 常驻与短信收发
+            VoWiFi 常驻、短信与语音通话
             {stateBadge}
           </span>
         }
-        subtitle="纯 Go 用户态双层 IPsec（零内核依赖），支持无蜂窝信号或飞行模式下通过 Wi-Fi/网线收发短信"
+        subtitle="纯 Go 用户态双层 IPsec（零内核依赖），支持无蜂窝信号或飞行模式下通过 Wi-Fi/网线收发短信与双向语音通话"
         action={
           <Switch
             checked={enabled}
@@ -764,7 +764,7 @@ function VoWiFiProbeCard({ d }: { d: DeviceStatus }) {
       <CardBody className="space-y-4">
         {vw && vw.enabled && (
           <div className="space-y-1.5 rounded-2xl bg-panel-2 p-3.5 text-xs ring-1 ring-line break-all">
-            <KV label="在线状态" value={vw.state === "registered" ? "已注册（支持 VoWiFi 收发短信）" : vw.state === "connecting" ? "正在建立 ePDG 与 IMS 注册…" : vw.lastError || "连接中断，自动重试中"} />
+            <KV label="在线状态" value={vw.state === "registered" ? "已注册（支持 VoWiFi 短信与语音通话）" : vw.state === "connecting" ? "正在建立 ePDG 与 IMS 注册…" : vw.lastError || "连接中断，自动重试中"} />
             {vw.phoneNumber && <KV label="IMS 本机号码" value={vw.phoneNumber} mono />}
             {vw.epdgHost && <KV label="ePDG 网关" value={`${vw.epdgHost}${vw.epdgIp ? ` (${vw.epdgIp})` : ""}`} mono />}
             {vw.imsIp && <KV label="IMS 虚拟 IP" value={vw.imsIp} mono />}

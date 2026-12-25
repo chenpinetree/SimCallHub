@@ -54,11 +54,12 @@ type ESPTunnel struct {
 	seqOut    atomic.Uint32
 	logf      func(string, ...any)
 
-	mu     sync.Mutex
-	closed bool
-	inner  *IPsec3GPPSA
-	udpIn  chan udpDatagram
-	done   chan struct{}
+	mu       sync.Mutex
+	closed   bool
+	inner    *IPsec3GPPSA
+	udpPorts map[uint16]chan udpDatagram
+	udpIn    chan udpDatagram
+	done     chan struct{}
 }
 
 type udpDatagram struct {
@@ -93,6 +94,7 @@ func NewESPTunnel(sa *EstablishedSA, logf func(string, ...any)) (*ESPTunnel, err
 		localIP:   localIP,
 		localPort: localPort,
 		logf:      logf,
+		udpPorts:  make(map[uint16]chan udpDatagram),
 		udpIn:     make(chan udpDatagram, 32),
 		done:      make(chan struct{}),
 	}
@@ -117,6 +119,35 @@ func (t *ESPTunnel) Close() error {
 	close(t.done)
 	t.mu.Unlock()
 	return t.sa.Close()
+}
+
+// RegisterUDPPort routes inbound UDP datagrams targeting port (e.g. RTP) to a dedicated channel.
+func (t *ESPTunnel) RegisterUDPPort(port uint16) (<-chan udpDatagram, func()) {
+	ch := make(chan udpDatagram, 64)
+	t.mu.Lock()
+	t.udpPorts[port] = ch
+	t.mu.Unlock()
+	return ch, func() {
+		t.mu.Lock()
+		if t.udpPorts[port] == ch {
+			delete(t.udpPorts, port)
+		}
+		t.mu.Unlock()
+	}
+}
+
+// SendRawUDP sends a UDP packet from a specific local port (e.g. RTP) over the outer ESP tunnel.
+func (t *ESPTunnel) SendRawUDP(dstIP net.IP, srcPort, dstPort uint16, payload []byte) error {
+	ipPkt, nextHdr, err := buildUDPIPPacket(t.localIP, srcPort, dstIP, dstPort, payload)
+	if err != nil {
+		return err
+	}
+	espPkt, err := EncryptESP(t.sa.ESPConfig, t.seqOut.Add(1), nextHdr, ipPkt)
+	if err != nil {
+		return err
+	}
+	_, err = t.sa.Conn.WriteToUDP(espPkt, t.sa.RemoteAddr)
+	return err
 }
 
 // SendUDP encapsulates a UDP payload in an IPv6/IPv4 packet, encrypts it with ESP, and sends it to the ePDG.
@@ -250,6 +281,16 @@ func (t *ESPTunnel) readLoop() {
 		t.mu.Unlock()
 		dg, ok := parseUDPIPPacketWithInnerLog(nextHdr, innerIP, innerSA, t.logf)
 		if !ok {
+			continue
+		}
+		t.mu.Lock()
+		portCh := t.udpPorts[dg.dstPort]
+		t.mu.Unlock()
+		if portCh != nil {
+			select {
+			case portCh <- dg:
+			default:
+			}
 			continue
 		}
 		select {

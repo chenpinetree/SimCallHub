@@ -323,3 +323,31 @@ func TestRPDataAndSMSOverIP(t *testing.T) {
 		t.Fatalf("extractPhoneNumber = %q, want +16572476453", num)
 	}
 }
+
+func TestSDPAndG711RTP(t *testing.T) {
+	ip6 := net.ParseIP("2607:fc20:8af8:8bc6:ac39:899b:6650:7b62")
+	sdp := buildSDP(ip6, 40010, nil)
+	parsed, err := parseSDP(sdp)
+	if err != nil {
+		t.Fatalf("parseSDP failed: %v", err)
+	}
+	if !parsed.RemoteIP.Equal(ip6) || parsed.RemotePort != 40010 || parsed.PayloadPT != rtpPayloadPCMU || parsed.DTMFPT != rtpPayloadDTMF {
+		t.Fatalf("parseSDP mismatch: %+v", parsed)
+	}
+
+	// G.711 u-law & A-law RTP roundtrip sanity check
+	pkt := make([]byte, 12+160)
+	pkt[0] = 0x80
+	pkt[1] = rtpPayloadPCMU
+	for i := 0; i < 160; i++ {
+		pkt[12+i] = linearToMuLaw(int16(i * 100))
+	}
+	pcm := decodeRTPToPCM(pkt)
+	if len(pcm) != 320 {
+		t.Fatalf("expected 320B PCM frame, got %d", len(pcm))
+	}
+
+	if caller := extractCallerNumber(`<tel:+12065550199>`, `"Alice" <sip:+12065550199@msg.pc.t-mobile.com>;tag=abc`); caller != "+12065550199" {
+		t.Fatalf("extractCallerNumber = %q", caller)
+	}
+}
