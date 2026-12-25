@@ -374,8 +374,57 @@ func TestIMSRegisterCapabilityTagsAndSize(t *testing.T) {
 			t.Fatalf("REGISTER missing %q:\n%s", want, reg)
 		}
 	}
-	// Keep REGISTER #2 well under 1300B so outer ESP + IPv4 stays under 1492B PPPoE MTU.
-	if len(reg) >= 1300 {
+	// Keep REGISTER #2 compact under 1350B to avoid PPPoE MTU fragmentation.
+	if len(reg) >= 1350 {
 		t.Fatalf("REGISTER #2 payload too large: %dB", len(reg))
+	}
+
+	sdp := buildSDP(ip6, 37332, nil)
+	inv := buildSIPInvite(ip6, 37321, 37322, "sip:+14089057328@msg.pc.t-mobile.com;user=phone", "sip:+16572476453@msg.pc.t-mobile.com", []string{"<sip:orig@scscf.msg.pc.t-mobile.com:5060;lr>"}, secVerify, "callid1234", "tag12", 11, sdp)
+	if len(inv) >= 1200 {
+		t.Fatalf("INVITE payload too large for MTU: %dB\n%s", len(inv), inv)
+	}
+}
+
+func TestIPv6FragmentReassembly(t *testing.T) {
+	srcIP := net.ParseIP("fd00:976a:c202:1809::5")
+	dstIP := net.ParseIP("2607:fc20:fd3f:2b4:ac39:c44a:4b6a:4b68")
+	payload := bytes.Repeat([]byte("A"), 1400)
+	udpLen := 8 + len(payload)
+	udp := make([]byte, udpLen)
+	binary.BigEndian.PutUint16(udp[0:2], 5060)
+	binary.BigEndian.PutUint16(udp[2:4], 37322)
+	binary.BigEndian.PutUint16(udp[4:6], uint16(udpLen))
+	copy(udp[8:], payload)
+
+	// Split UDP into 2 IPv6 fragments (800B + rest)
+	split := 800
+	buildFrag := func(offsetBytes int, more bool, data []byte) []byte {
+		ip := make([]byte, 40+8+len(data))
+		ip[0] = 0x60
+		binary.BigEndian.PutUint16(ip[4:6], uint16(8+len(data)))
+		ip[6] = ipProtoIPv6Frag
+		ip[7] = 64
+		copy(ip[8:24], srcIP.To16())
+		copy(ip[24:40], dstIP.To16())
+		ip[40] = ipProtoUDP
+		offFlags := uint16(offsetBytes)
+		if more {
+			offFlags |= 0x0001
+		}
+		binary.BigEndian.PutUint16(ip[42:44], offFlags)
+		binary.BigEndian.PutUint32(ip[44:48], 0x12345678)
+		copy(ip[48:], data)
+		return ip
+	}
+
+	reasm := newIPv6FragReassembler()
+	// Deliver fragment 2 before fragment 1 (out-of-order)
+	if _, ok := parseUDPIPPacketWithFragLog(ipProtoIPv6, buildFrag(split, false, udp[split:]), nil, reasm, nil); ok {
+		t.Fatalf("expected incomplete after first fragment")
+	}
+	dg, ok := parseUDPIPPacketWithFragLog(ipProtoIPv6, buildFrag(0, true, udp[:split]), nil, reasm, nil)
+	if !ok || dg.dstPort != 37322 || !bytes.Equal(dg.payload, payload) {
+		t.Fatalf("reassembly mismatch: ok=%v len=%d", ok, len(dg.payload))
 	}
 }

@@ -21,11 +21,12 @@ import (
 )
 
 const (
-	ipProtoIPv4 = 4
-	ipProtoTCP  = 6
-	ipProtoUDP  = 17
-	ipProtoIPv6 = 41
-	ipProtoESP  = 50
+	ipProtoIPv4     = 4
+	ipProtoTCP      = 6
+	ipProtoUDP      = 17
+	ipProtoIPv6     = 41
+	ipProtoIPv6Frag = 44
+	ipProtoESP      = 50
 )
 
 // IPsec3GPPSA holds the inner transport-mode ESP parameters negotiated via SIP sec-agree (3GPP TS 33.203).
@@ -60,6 +61,7 @@ type ESPTunnel struct {
 	udpPorts map[uint16]chan udpDatagram
 	udpIn    chan udpDatagram
 	done     chan struct{}
+	frag     *ipv6FragReassembler
 }
 
 type udpDatagram struct {
@@ -97,6 +99,7 @@ func NewESPTunnel(sa *EstablishedSA, logf func(string, ...any)) (*ESPTunnel, err
 		udpPorts:  make(map[uint16]chan udpDatagram),
 		udpIn:     make(chan udpDatagram, 32),
 		done:      make(chan struct{}),
+		frag:      newIPv6FragReassembler(),
 	}
 	go t.readLoop()
 	return t, nil
@@ -279,7 +282,7 @@ func (t *ESPTunnel) readLoop() {
 		t.mu.Lock()
 		innerSA := t.inner
 		t.mu.Unlock()
-		dg, ok := parseUDPIPPacketWithInnerLog(nextHdr, innerIP, innerSA, t.logf)
+		dg, ok := parseUDPIPPacketWithFragLog(nextHdr, innerIP, innerSA, t.frag, t.logf)
 		if !ok {
 			continue
 		}
@@ -454,6 +457,10 @@ func parseUDPIPPacketWithInner(nextHdr byte, ip []byte, inner *IPsec3GPPSA) (udp
 }
 
 func parseUDPIPPacketWithInnerLog(nextHdr byte, ip []byte, inner *IPsec3GPPSA, logf func(string, ...any)) (udpDatagram, bool) {
+	return parseUDPIPPacketWithFragLog(nextHdr, ip, inner, nil, logf)
+}
+
+func parseUDPIPPacketWithFragLog(nextHdr byte, ip []byte, inner *IPsec3GPPSA, frag *ipv6FragReassembler, logf func(string, ...any)) (udpDatagram, bool) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
@@ -465,6 +472,17 @@ func parseUDPIPPacketWithInnerLog(nextHdr byte, ip []byte, inner *IPsec3GPPSA, l
 		srcIP := net.IP(append([]byte(nil), ip[8:24]...))
 		proto := ip[6]
 		body := ip[40:]
+		if proto == ipProtoIPv6Frag {
+			if frag == nil || len(body) < 8 {
+				return udpDatagram{}, false
+			}
+			reasmProto, reasmBody, complete := frag.add(srcIP, body)
+			if !complete {
+				return udpDatagram{}, false
+			}
+			proto = reasmProto
+			body = reasmBody
+		}
 		if proto == ipProtoESP {
 			if inner == nil {
 				logf("received inner ESP packet (%dB) before SA installed", len(body))
@@ -727,4 +745,97 @@ func udpChecksumV6(src16, dst16, udp []byte) uint16 {
 		return 0xFFFF
 	}
 	return cs
+}
+
+type ipv6FragKey struct {
+	src [16]byte
+	id  uint32
+}
+
+type ipv6FragEntry struct {
+	nextHdr  byte
+	totalLen int
+	created  time.Time
+	chunks   map[int][]byte
+}
+
+type ipv6FragReassembler struct {
+	mu      sync.Mutex
+	entries map[ipv6FragKey]*ipv6FragEntry
+}
+
+func newIPv6FragReassembler() *ipv6FragReassembler {
+	return &ipv6FragReassembler{entries: make(map[ipv6FragKey]*ipv6FragEntry)}
+}
+
+func (r *ipv6FragReassembler) add(srcIP net.IP, fragHdrAndPayload []byte) (byte, []byte, bool) {
+	if len(fragHdrAndPayload) < 8 {
+		return 0, nil, false
+	}
+	nextHdr := fragHdrAndPayload[0]
+	offFlags := binary.BigEndian.Uint16(fragHdrAndPayload[2:4])
+	offset := int(offFlags&0xFFF8) // 8-octet units * 8
+	more := (offFlags & 0x0001) != 0
+	fragID := binary.BigEndian.Uint32(fragHdrAndPayload[4:8])
+	data := fragHdrAndPayload[8:]
+	if len(data) == 0 && more {
+		return 0, nil, false
+	}
+
+	var k ipv6FragKey
+	copy(k.src[:], srcIP.To16())
+	k.id = fragID
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	for ek, ev := range r.entries {
+		if now.Sub(ev.created) > 10*time.Second {
+			delete(r.entries, ek)
+		}
+	}
+	if len(r.entries) > 16 {
+		for ek := range r.entries {
+			delete(r.entries, ek)
+			break
+		}
+	}
+	e := r.entries[k]
+	if e == nil {
+		e = &ipv6FragEntry{created: now, chunks: make(map[int][]byte)}
+		r.entries[k] = e
+	}
+	if offset == 0 {
+		e.nextHdr = nextHdr
+	}
+	e.chunks[offset] = append([]byte(nil), data...)
+	if !more {
+		e.totalLen = offset + len(data)
+	}
+	if e.totalLen <= 0 {
+		return 0, nil, false
+	}
+	out := make([]byte, e.totalLen)
+	covered := make([]bool, e.totalLen)
+	for off, ch := range e.chunks {
+		if off >= e.totalLen {
+			continue
+		}
+		end := off + len(ch)
+		if end > e.totalLen {
+			end = e.totalLen
+		}
+		copy(out[off:end], ch[:end-off])
+		for i := off; i < end; i++ {
+			covered[i] = true
+		}
+	}
+	for _, ok := range covered {
+		if !ok {
+			return 0, nil, false
+		}
+	}
+	nh := e.nextHdr
+	delete(r.entries, k)
+	return nh, out, true
 }

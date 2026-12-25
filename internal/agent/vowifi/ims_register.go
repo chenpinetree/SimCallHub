@@ -319,13 +319,14 @@ func buildIMSRegister(localIP net.IP, portC, portS uint16, imsID IMSIdentity, ca
 	fmt.Fprintf(&b, "To: <%s>\r\n", imsID.IMPU)
 	fmt.Fprintf(&b, "Call-ID: %s\r\n", callID)
 	fmt.Fprintf(&b, "CSeq: %d REGISTER\r\n", cseq)
-	fmt.Fprintf(&b, "Contact: <sip:%s@%s:%d>;audio;+g.3gpp.icsi-ref=\"urn%%3Aurn-7%%3A3gpp-service.ims.icsi.mmtel\";+g.3gpp.smsip\r\n", user, host, contactPort)
+	instID := stableInstanceUUID(imsID.IMPI)
+	fmt.Fprintf(&b, "Contact: <sip:%s@%s:%d>;+sip.instance=\"<urn:uuid:%s>\";audio;+g.3gpp.icsi-ref=\"urn%%3Aurn-7%%3A3gpp-service.ims.icsi.mmtel\";+g.3gpp.smsip\r\n", user, host, contactPort, instID)
 	fmt.Fprintf(&b, "Allow: INVITE,ACK,CANCEL,BYE,PRACK,UPDATE,MESSAGE,NOTIFY,OPTIONS\r\n")
 	fmt.Fprintf(&b, "Expires: 3600\r\n")
 	fmt.Fprintf(&b, "Authorization: %s\r\n", authHeader)
 	fmt.Fprintf(&b, "Require: sec-agree\r\n")
 	fmt.Fprintf(&b, "Proxy-Require: sec-agree\r\n")
-	fmt.Fprintf(&b, "Supported: path,sec-agree\r\n")
+	fmt.Fprintf(&b, "Supported: path,gruu,sec-agree\r\n")
 	if secClient != "" {
 		fmt.Fprintf(&b, "Security-Client: %s\r\n", secClient)
 	}
@@ -460,4 +461,11 @@ func randomHex(nBytes int) string {
 	b := make([]byte, nBytes)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+func stableInstanceUUID(seed string) string {
+	sum := md5.Sum([]byte("simcallhub-ims:" + seed))
+	sum[6] = (sum[6] & 0x0f) | 0x40
+	sum[8] = (sum[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }

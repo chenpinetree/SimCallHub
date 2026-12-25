@@ -147,30 +147,50 @@ func (c *Client) Dial(ctx context.Context, number string) error {
 		c.endCallLocked()
 		return fmt.Errorf("发送 VoWiFi INVITE 失败: %w", err)
 	}
+	c.event("info", fmt.Sprintf("VoWiFi 已发送呼叫 INVITE (%dB) -> %s", len(inv), number))
 	c.notifyCallChange()
 
-	// Process provisional (100/180/183) and final (200/4xx/5xx/6xx) responses asynchronously.
-	go c.watchOutgoingInvite(tun, inner, pcscfIP, pcscfPortS, portC, portS, imsID, prefURI, secVerify, ac, cseq, waitCh)
+	// Process provisional (100/180/183) and final (200/4xx/5xx/6xx) responses asynchronously with T1 retransmits.
+	go c.watchOutgoingInvite(tun, inner, pcscfIP, pcscfPortS, portC, portS, imsID, prefURI, secVerify, ac, cseq, inv, waitCh)
 	return nil
 }
 
 func (c *Client) watchOutgoingInvite(
 	tun *ESPTunnel, inner *IPsec3GPPSA, pcscfIP net.IP, pcscfPortS, portC, portS uint16,
-	imsID IMSIdentity, prefURI, secVerify string, ac *activeCall, invCSeq int, waitCh chan *sipPacket,
+	imsID IMSIdentity, prefURI, secVerify string, ac *activeCall, invCSeq int, invBytes []byte, waitCh chan *sipPacket,
 ) {
 	defer c.unregisterWaiter(ac.callID)
 	timer := time.NewTimer(60 * time.Second)
 	defer timer.Stop()
+	retransmit := time.NewTimer(800 * time.Millisecond)
+	defer retransmit.Stop()
+	retries := 0
+	gotAnyResp := false
 
 	for {
 		select {
 		case <-tun.done:
 			c.endCallLocked()
 			return
+		case <-retransmit.C:
+			if !gotAnyResp && retries < 3 {
+				retries++
+				c.callMu.Lock()
+				stillSame := c.call == ac
+				c.callMu.Unlock()
+				if !stillSame {
+					return
+				}
+				_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, invBytes)
+				retransmit.Reset(time.Duration(1<<retries) * 800 * time.Millisecond)
+			}
 		case <-timer.C:
+			c.event("warn", fmt.Sprintf("VoWiFi 呼叫超时未收到运营商响应（%s，已重发 %d 次）", ac.number, retries))
 			_ = c.Hangup(context.Background())
 			return
 		case resp := <-waitCh:
+			gotAnyResp = true
+			retransmit.Stop()
 			c.callMu.Lock()
 			if c.call != ac {
 				c.callMu.Unlock()
@@ -202,6 +222,7 @@ func (c *Client) watchOutgoingInvite(
 					}
 				}
 				c.callMu.Unlock()
+				c.event("info", fmt.Sprintf("VoWiFi 呼叫进度（%s）：SIP %d %s", ac.number, resp.statusCode, resp.statusText))
 				// Send PRACK if carrier requires 100rel.
 				if strings.Contains(strings.ToLower(resp.first("require")), "100rel") {
 					if rseq := resp.first("rseq"); rseq != "" {
@@ -443,7 +464,7 @@ func buildSIPInvite(localIP net.IP, portC, portS uint16, targetURI, prefURI stri
 	}
 	fmt.Fprintf(&b, "From: <%s>;tag=%s\r\n", prefURI, fromTag)
 	fmt.Fprintf(&b, "To: <%s>\r\n", targetURI)
-	fmt.Fprintf(&b, "Contact: <sip:%s@%s:%d>;audio;+g.3gpp.icsi-ref=\"urn%%3Aurn-7%%3A3gpp-service.ims.icsi.mmtel\"\r\n", user, host, portS)
+	fmt.Fprintf(&b, "Contact: <sip:%s@%s:%d>\r\n", user, host, portS)
 	fmt.Fprintf(&b, "P-Preferred-Identity: <%s>\r\n", prefURI)
 	if secVerify != "" {
 		fmt.Fprintf(&b, "Require: sec-agree\r\n")

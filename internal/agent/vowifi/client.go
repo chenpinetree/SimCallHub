@@ -310,7 +310,14 @@ func (c *Client) runOnce(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("ePDG 建链失败: %w", err)
 	}
 
-	tun, err := NewESPTunnel(sa, nil)
+	tun, err := NewESPTunnel(sa, func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		// Ignore periodic Router Advertisement ICMPv6 noise.
+		if strings.Contains(msg, "ICMPv6 type=134") {
+			return
+		}
+		c.event("warn", "[VoWiFi ESP] "+msg)
+	})
 	if err != nil {
 		_ = sa.Close()
 		return err
@@ -553,6 +560,7 @@ func (c *Client) unregisterWaiter(callID string) {
 func (c *Client) handleInboundSIP(ctx context.Context, raw []byte) {
 	pkt, err := parseSIPPacket(raw)
 	if err != nil {
+		c.event("warn", fmt.Sprintf("VoWiFi 收到无法解析的 SIP 包 (%dB): %v", len(raw), err))
 		return
 	}
 	if pkt.isResponse {
@@ -565,6 +573,8 @@ func (c *Client) handleInboundSIP(ctx context.Context, raw []byte) {
 			case ch <- pkt:
 			default:
 			}
+		} else if pkt.statusCode != 200 {
+			c.event("info", fmt.Sprintf("VoWiFi 收到未匹配会话的 SIP 响应: %d %s", pkt.statusCode, pkt.statusText))
 		}
 		return
 	}
@@ -621,6 +631,9 @@ func (c *Client) handleInboundSIP(ctx context.Context, raw []byte) {
 			ackMsg := buildSIPMessage(tun.LocalIP(), portC, imsID, prefURI, routes, secVerify, randomHex(8), randomHex(4), int(c.cseq.Add(1)), ackBody)
 			_ = c.sendRawProtected(tun, inner, pcscfIP, pcscfPortS, portC, ackMsg)
 		}
+
+	default:
+		c.event("info", fmt.Sprintf("VoWiFi 收到未处理的 SIP 请求: %s (%dB)", pkt.method, len(raw)))
 	}
 }
 
