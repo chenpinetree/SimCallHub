@@ -44,6 +44,7 @@ import (
 	"github.com/chenpinetree/SimCallHub/internal/agent/sip"
 	"github.com/chenpinetree/SimCallHub/internal/agent/store"
 	"github.com/chenpinetree/SimCallHub/internal/agent/transport"
+	"github.com/chenpinetree/SimCallHub/internal/agent/vowifi"
 	"github.com/chenpinetree/SimCallHub/internal/agent/web"
 )
 
@@ -51,6 +52,7 @@ const usage = `用法:
   simcallhub [serve] [参数]       接收短信并启动 Web（默认）
   simcallhub passwd [参数]        设置 Web 登录密码
   simcallhub at [参数] <AT指令>…  直接发送 AT 指令（调试用）
+  simcallhub vowifi-probe [参数]  探测 SIM 卡的 VoWiFi ePDG 连通性与 IMS 参数
   simcallhub purge-binary [参数]  从数据库删除已保存的二进制短信（彩信通知除外）
   simcallhub backup [参数]        备份数据库、密钥和通话录音（运行中也可以备份）
   simcallhub restore [参数] 文件  在新机器上恢复备份（先停止 Agent）
@@ -80,6 +82,8 @@ func main() {
 		err = runPasswd(args)
 	case "at":
 		err = runAT(args)
+	case "vowifi-probe":
+		err = runVoWiFiProbe(args)
 	case "purge-binary":
 		err = runPurgeBinary(args)
 	case "backup":
@@ -707,6 +711,96 @@ func runAT(args []string) error {
 			fmt.Println("   OK")
 		}
 	}
+	return nil
+}
+
+type sessionATRunner struct{ s *modem.Session }
+
+func (a sessionATRunner) RunAT(ctx context.Context, cmd string, timeout time.Duration) ([]string, error) {
+	return a.s.Command(ctx, cmd, timeout)
+}
+
+func runVoWiFiProbe(args []string) error {
+	fs := flag.NewFlagSet("vowifi-probe", flag.ExitOnError)
+	conn := registerTransport(fs)
+	epdgOverride := fs.String("epdg", "", "手动指定 ePDG 域名或 IP（默认根据 IMSI 自动推导）")
+	usePrime := fs.Bool("aka-prime", false, "使用 6<IMSI>（EAP-AKA'）作为初始 IDi")
+	timeout := fs.Duration("timeout", 25*time.Second, "探测总超时时间")
+	fs.Parse(args)
+
+	cfg, err := conn.one()
+	if err != nil {
+		return err
+	}
+	fmt.Println("模组：", cfg.Describe())
+	port, err := transport.Open(cfg)
+	if err != nil {
+		return err
+	}
+	session := modem.NewSession(port)
+	defer session.Close()
+
+	ctx := context.Background()
+	at := sessionATRunner{s: session}
+
+	id, err := vowifi.ReadSIMIdentity(ctx, at)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("SIM 身份: IMSI=%s (MCC=%s, MNC=%s, MNC3=%s)\n", id.IMSI, id.MCC, id.MNC, id.MNC3)
+	fmt.Printf("EAP-AKA  NAI: %s\n", id.NAI)
+	fmt.Printf("EAP-AKA' NAI: %s\n", id.NAIPrime)
+
+	epdgHost := id.EPDGHost
+	if strings.TrimSpace(*epdgOverride) != "" {
+		epdgHost = strings.TrimSpace(*epdgOverride)
+	}
+	var epdgIP net.IP
+	if parsed := net.ParseIP(epdgHost); parsed != nil {
+		epdgIP = parsed
+		fmt.Printf("ePDG 目标 IP: %s\n", epdgIP)
+	} else {
+		fmt.Printf("正在解析 ePDG 域名: %s ...\n", epdgHost)
+		ips, err := vowifi.ResolveEPDG(ctx, epdgHost)
+		if err != nil {
+			return err
+		}
+		epdgIP = ips[0]
+		fmt.Printf("ePDG 解析结果: %v（选用 %s）\n", ips, epdgIP)
+	}
+
+	usim, err := vowifi.OpenUSIM(ctx, at)
+	if err != nil {
+		return err
+	}
+	defer usim.Close(ctx)
+	fmt.Printf("已打开 USIM 逻辑通道 (AID=%s)\n", usim.AID())
+
+	res, err := vowifi.ProbeEPDG(ctx, vowifi.ProbeConfig{
+		EPDGIP:   epdgIP,
+		Identity: id,
+		SIM:      usim,
+		UsePrime: *usePrime,
+		Timeout:  *timeout,
+		Logf: func(format string, args ...any) {
+			fmt.Printf("  [IKEv2] "+format+"\n", args...)
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	fmt.Println("========================================")
+	fmt.Printf("VoWiFi ePDG 建链成功！\n")
+	fmt.Printf("  ePDG IP   : %s (NAT-T=%v)\n", res.EPDGIP, res.NATDetected)
+	fmt.Printf("  协商套件  : DH=%d, AES-%d, PRF=%d, INTEG=%d, 认证=%s\n", res.DHGroup, res.EncrKeyBits, res.PRFAlg, res.IntegAlg, res.EAPMethod)
+	fmt.Printf("  IMS IPv4  : %v\n", res.IMSIPv4)
+	fmt.Printf("  IMS IPv6  : %v\n", res.IMSIPv6)
+	fmt.Printf("  P-CSCF v4 : %v\n", res.PCSCFv4)
+	fmt.Printf("  P-CSCF v6 : %v\n", res.PCSCFv6)
+	fmt.Printf("  DNS v4/v6 : %v / %v\n", res.DNSv4, res.DNSv6)
+	fmt.Printf("  Child SPI : local=0x%08x remote=0x%08x\n", res.LocalSPI, res.RemoteSPI)
+	fmt.Println("========================================")
 	return nil
 }
 
