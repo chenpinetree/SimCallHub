@@ -385,6 +385,18 @@ func runServe(args []string) error {
 			cfg, err := conf.Assistant(ctx)
 			return err == nil && cfg.ShouldRecord(byAssistant)
 		},
+		VoWiFiConfig: func(ctx context.Context, deviceID string) (vowifi.Config, error) {
+			c, err := conf.VoWiFi(ctx, deviceID)
+			if err != nil {
+				return vowifi.Config{}, err
+			}
+			return vowifi.Config{
+				Enabled:      c.Enabled,
+				EPDG:         c.EPDG,
+				AKAPrime:     c.AKAPrime,
+				AutoAirplane: c.AutoAirplane,
+			}, nil
+		},
 	}, conn.fixed(), conn.base.Kind, st, log)
 
 	// Restore saved SIP config from store if present (encrypted via secret.Box or legacy plaintext)

@@ -1,9 +1,9 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import clsx from "clsx";
-import { useQueryClient } from "@tanstack/react-query";
-import { Activity, AlertTriangle, Antenna, Cpu, CreditCard, Inbox, KeyRound, Loader2, Lock, Pencil, PhoneForwarded, Plane, Power, RefreshCw, RotateCcw, SignalHigh, Terminal, Trash2, Unlock, Usb, Wifi, Wrench, type LucideIcon } from "lucide-react";
-import { api, type DeviceStatus } from "../lib/api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Activity, AlertTriangle, Antenna, Cpu, CreditCard, Inbox, KeyRound, Loader2, Lock, Pencil, PhoneForwarded, Plane, Power, RefreshCw, RotateCcw, Save, SignalHigh, Terminal, Trash2, Unlock, Usb, Wifi, Wrench, type LucideIcon } from "lucide-react";
+import { api, type DeviceStatus, type VoWiFiConfig } from "../lib/api";
 import { deviceColor, deviceHealth } from "../lib/devices";
 import { useStatus } from "../lib/hooks";
 import { ago, generation, radioLabel, signal, simLabel } from "../lib/format";
@@ -655,11 +655,58 @@ interface VoWiFiProbeReport {
 
 function VoWiFiProbeCard({ d }: { d: DeviceStatus }) {
   const toast = useToast();
+  const qc = useQueryClient();
+  const { data: savedCfg } = useQuery({
+    queryKey: ["vowifi-cfg", d.id],
+    queryFn: () => api.get<VoWiFiConfig>(`/api/devices/${encodeURIComponent(d.id)}/vowifi`),
+    enabled: !!d.id,
+  });
+  const [enabled, setEnabled] = useState(false);
   const [epdg, setEpdg] = useState("");
   const [akaPrime, setAkaPrime] = useState(false);
+  const [autoAirplane, setAutoAirplane] = useState(false);
+  const [loadedId, setLoadedId] = useState("");
+  const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<VoWiFiProbeReport | null>(null);
   const connected = d.connected;
+
+  useEffect(() => {
+    if (savedCfg && loadedId !== d.id) {
+      setEnabled(savedCfg.enabled);
+      setEpdg(savedCfg.epdg ?? "");
+      setAkaPrime(savedCfg.akaPrime);
+      setAutoAirplane(savedCfg.autoAirplane);
+      setLoadedId(d.id);
+    }
+  }, [savedCfg, d.id, loadedId]);
+
+  const dirty =
+    savedCfg !== undefined &&
+    (enabled !== savedCfg.enabled ||
+      epdg.trim() !== (savedCfg.epdg ?? "") ||
+      akaPrime !== savedCfg.akaPrime ||
+      autoAirplane !== savedCfg.autoAirplane);
+
+  const saveCfg = async (nextPatch?: Partial<VoWiFiConfig>) => {
+    setSaving(true);
+    const payload: VoWiFiConfig = {
+      enabled: nextPatch?.enabled ?? enabled,
+      epdg: (nextPatch?.epdg ?? epdg).trim(),
+      akaPrime: nextPatch?.akaPrime ?? akaPrime,
+      autoAirplane: nextPatch?.autoAirplane ?? autoAirplane,
+    };
+    try {
+      const next = await api.put<VoWiFiConfig>(`/api/devices/${encodeURIComponent(d.id)}/vowifi`, payload);
+      qc.setQueryData(["vowifi-cfg", d.id], next);
+      qc.invalidateQueries({ queryKey: ["status"] });
+      toast.ok(next.enabled ? "已开启 VoWiFi 常驻连接" : "已关闭 VoWiFi");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const runProbe = async () => {
     setBusy(true);
@@ -679,32 +726,80 @@ function VoWiFiProbeCard({ d }: { d: DeviceStatus }) {
     }
   };
 
+  const vw = d.vowifi;
+  const stateBadge =
+    vw?.state === "registered" ? (
+      <Badge tone="ok">VoWiFi 已注册{vw.phoneNumber ? ` · ${vw.phoneNumber}` : ""}</Badge>
+    ) : vw?.state === "connecting" ? (
+      <Badge tone="warn">VoWiFi 连接中…</Badge>
+    ) : vw?.state === "error" ? (
+      <Badge tone="bad">VoWiFi 异常</Badge>
+    ) : (
+      <Badge tone="muted">未启用</Badge>
+    );
+
   return (
     <Card>
       <CardHeader
         icon={Wifi}
-        title="VoWiFi 连通性与 IMS 注册探测（Phase 2）"
-        subtitle="无需停掉容器，直接用当前 SIM 卡测试 ePDG 建链、用户态 ESP 隧道与 IMS SIP 注册"
+        title={
+          <span className="flex flex-wrap items-center gap-2">
+            VoWiFi 常驻与短信收发
+            {stateBadge}
+          </span>
+        }
+        subtitle="纯 Go 用户态双层 IPsec（零内核依赖），支持无蜂窝信号或飞行模式下通过 Wi-Fi/网线收发短信"
         action={
-          <Button variant="primary" size="sm" loading={busy} disabled={!connected} onClick={runProbe}>
-            开始探测
-          </Button>
+          <Switch
+            checked={enabled}
+            disabled={saving || !d.id}
+            label="启用 VoWiFi"
+            onChange={(v) => {
+              setEnabled(v);
+              void saveCfg({ enabled: v });
+            }}
+          />
         }
       />
       <CardBody className="space-y-4">
+        {vw && vw.enabled && (
+          <div className="space-y-1.5 rounded-2xl bg-panel-2 p-3.5 text-xs ring-1 ring-line break-all">
+            <KV label="在线状态" value={vw.state === "registered" ? "已注册（支持 VoWiFi 收发短信）" : vw.state === "connecting" ? "正在建立 ePDG 与 IMS 注册…" : vw.lastError || "连接中断，自动重试中"} />
+            {vw.phoneNumber && <KV label="IMS 本机号码" value={vw.phoneNumber} mono />}
+            {vw.epdgHost && <KV label="ePDG 网关" value={`${vw.epdgHost}${vw.epdgIp ? ` (${vw.epdgIp})` : ""}`} mono />}
+            {vw.imsIp && <KV label="IMS 虚拟 IP" value={vw.imsIp} mono />}
+            {vw.pcscf && <KV label="P-CSCF" value={vw.pcscf} mono />}
+          </div>
+        )}
+
         <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-center">
           <Input
             value={epdg}
             onChange={(e) => setEpdg(e.target.value)}
-            disabled={busy || !connected}
+            disabled={busy || saving || !connected}
             placeholder="可选：自定义 ePDG 域名或 IP（留空则按 IMSI 自动推导）"
             className="font-mono text-xs"
             spellCheck={false}
           />
-          <div className="flex items-center gap-2 rounded-xl bg-panel-2 px-3 py-2 ring-1 ring-line">
-            <span className="text-xs text-muted">使用 EAP-AKA&apos; (6&lt;IMSI&gt;)</span>
-            <Switch checked={akaPrime} onChange={setAkaPrime} label="使用 EAP-AKA'" disabled={busy || !connected} />
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2 rounded-xl bg-panel-2 px-3 py-2 ring-1 ring-line">
+              <span className="text-xs text-muted">EAP-AKA&apos;</span>
+              <Switch checked={akaPrime} onChange={setAkaPrime} label="使用 EAP-AKA'" disabled={busy || saving || !connected} />
+            </div>
+            <div className="flex items-center gap-2 rounded-xl bg-panel-2 px-3 py-2 ring-1 ring-line">
+              <span className="text-xs text-muted">连上后自动飞行模式</span>
+              <Switch checked={autoAirplane} onChange={setAutoAirplane} label="自动飞行模式" disabled={busy || saving || !connected} />
+            </div>
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="primary" size="sm" icon={Save} loading={saving} disabled={!dirty || !d.id} onClick={() => void saveCfg()}>
+            保存 VoWiFi 配置
+          </Button>
+          <Button variant="ghost" size="sm" loading={busy} disabled={!connected} onClick={runProbe}>
+            单次诊断探测
+          </Button>
         </div>
 
         {report && (

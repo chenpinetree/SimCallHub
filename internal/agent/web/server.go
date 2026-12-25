@@ -150,6 +150,8 @@ func (s *Server) Handler() http.Handler {
 	devicePerm("POST /api/devices/{id}/radio", s.deviceRadio)
 	devicePerm("POST /api/devices/{id}/scan-mode", s.deviceScanMode)
 	devicePerm("POST /api/devices/{id}/console", s.deviceConsole)
+	devicePerm("GET /api/devices/{id}/vowifi", s.getDeviceVoWiFi)
+	devicePerm("PUT /api/devices/{id}/vowifi", s.putDeviceVoWiFi)
 	devicePerm("POST /api/devices/{id}/vowifi/probe", s.deviceVoWiFiProbe)
 	devicePerm("POST /api/devices/{id}/sim/pin", s.simPIN)
 	devicePerm("POST /api/devices/{id}/sim/puk", s.simPUK)

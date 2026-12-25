@@ -158,6 +158,37 @@ func (s *Settings) SIMPIN(ctx context.Context, deviceID string) (string, error) 
 	return s.secret(ctx, pinKey)
 }
 
+// VoWiFi holds per-device always-on VoWiFi settings.
+type VoWiFi struct {
+	Enabled      bool   `json:"enabled"`
+	EPDG         string `json:"epdg"`
+	AKAPrime     bool   `json:"akaPrime"`
+	AutoAirplane bool   `json:"autoAirplane"`
+}
+
+func vowifiKey(deviceID string) string {
+	return "vowifi." + strings.TrimSpace(deviceID)
+}
+
+// VoWiFi returns a device's VoWiFi configuration.
+func (s *Settings) VoWiFi(ctx context.Context, deviceID string) (VoWiFi, error) {
+	var cfg VoWiFi
+	if strings.TrimSpace(deviceID) == "" {
+		return cfg, nil
+	}
+	_, err := s.getJSON(ctx, vowifiKey(deviceID), &cfg)
+	return cfg, err
+}
+
+// SetVoWiFi persists a device's VoWiFi configuration.
+func (s *Settings) SetVoWiFi(ctx context.Context, deviceID string, cfg VoWiFi) error {
+	if strings.TrimSpace(deviceID) == "" {
+		return fmt.Errorf("missing device ID")
+	}
+	cfg.EPDG = strings.TrimSpace(cfg.EPDG)
+	return s.setJSON(ctx, vowifiKey(deviceID), cfg)
+}
+
 // LLM returns the classification configuration including the API key.
 func (s *Settings) LLM(ctx context.Context) (classify.Config, error) {
 	s.mu.Lock()

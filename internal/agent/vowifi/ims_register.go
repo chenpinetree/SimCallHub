@@ -158,16 +158,18 @@ func ProbeIMSRegister(ctx context.Context, tun *ESPTunnel, imsID IMSIdentity, si
 		if !authRes.SyncFailure && secServerRaw != "" {
 			if srv := parseSecurityServer(secServerRaw); srv != nil {
 				useInnerSA = &IPsec3GPPSA{
-					ClientSPIC: spiC,
-					ClientSPIS: spiS,
-					ServerSPIC: srv.spiC,
-					ServerSPIS: srv.spiS,
-					PortC:      portC,
-					PortS:      portS,
-					Alg:        srv.alg,
-					EAlg:       srv.ealg,
-					IK:         authRes.IK,
-					CK:         authRes.CK,
+					ClientSPIC:  spiC,
+					ClientSPIS:  spiS,
+					ServerSPIC:  srv.spiC,
+					ServerSPIS:  srv.spiS,
+					PortC:       portC,
+					PortS:       portS,
+					ServerPortC: srv.portC,
+					ServerPortS: srv.portS,
+					Alg:         srv.alg,
+					EAlg:        srv.ealg,
+					IK:          authRes.IK,
+					CK:          authRes.CK,
 				}
 				dstPort = srv.portS
 				tun.SetInnerIPsec3GPP(useInnerSA)

@@ -91,6 +91,25 @@ export interface ModemStatus {
   updatedAt: string | null;
 }
 
+export interface VoWiFiConfig {
+  enabled: boolean;
+  epdg: string;
+  akaPrime: boolean;
+  autoAirplane: boolean;
+}
+
+export interface VoWiFiStatus {
+  enabled: boolean;
+  state: "disabled" | "connecting" | "registered" | "error";
+  epdgHost?: string;
+  epdgIp?: string;
+  imsIp?: string;
+  pcscf?: string;
+  phoneNumber?: string;
+  registeredAt?: string;
+  lastError?: string;
+}
+
 export interface DeviceStatus {
   id: string; // IMEI; "" while a port has not answered yet
   name: string;
@@ -112,6 +131,7 @@ export interface DeviceStatus {
   calls: LiveCall[];
   audio: { active: boolean; listeners: number; error?: string; rxPerSecond: number; maxGapMs: number; micFrames: number; fillFrames: number };
   assistant: AssistantLive;
+  vowifi?: VoWiFiStatus;
 }
 
 export interface TranscriptLine {

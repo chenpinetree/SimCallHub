@@ -10,7 +10,9 @@ import (
 
 	"github.com/chenpinetree/SimCallHub/internal/agent/modem"
 	"github.com/chenpinetree/SimCallHub/internal/agent/service"
+	"github.com/chenpinetree/SimCallHub/internal/agent/settings"
 	"github.com/chenpinetree/SimCallHub/internal/agent/store"
+	"github.com/chenpinetree/SimCallHub/internal/agent/vowifi"
 )
 
 // statusJSON is the dashboard and device page payload.
@@ -54,6 +56,7 @@ type deviceJSON struct {
 	Calls      []callJSON    `json:"calls"`
 	Audio      audioJSON     `json:"audio"`
 	Assistant  assistantJSON `json:"assistant"`
+	VoWiFi     vowifi.Status `json:"vowifi"`
 }
 
 type recoveryJSON struct {
@@ -215,6 +218,7 @@ func (s *Server) liveDevice(out *deviceJSON, snap service.Snapshot) {
 	out.Health = toHealthJSON(snap, time.Now())
 	out.Calls, out.Audio = s.toCallsJSON(snap)
 	out.Assistant = toAssistantJSON(snap.Assistant)
+	out.VoWiFi = snap.VoWiFi
 	out.Connected, out.Endpoint, out.LastError, out.SMSReady = snap.Connected, snap.Endpoint, snap.LastError, snap.SMSReady
 	out.LastSync, out.PINBlocked = timePtr(snap.LastSync), snap.PINBlocked
 	out.Modem = toModemJSON(snap.Modem)
@@ -685,6 +689,50 @@ func (s *Server) deviceConsole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"lines": lines})
+}
+
+func (s *Server) getDeviceVoWiFi(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !currentUser(r).AllowsDevice(id) {
+		writeError(w, http.StatusForbidden, "没有访问该设备的权限")
+		return
+	}
+	cfg, err := s.Settings.VoWiFi(r.Context(), id)
+	if err != nil {
+		s.serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) putDeviceVoWiFi(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !currentUser(r).AllowsDevice(id) {
+		writeError(w, http.StatusForbidden, "没有访问该设备的权限")
+		return
+	}
+	var req settings.VoWiFi
+	if !decode(w, r, &req) {
+		return
+	}
+	if err := s.Settings.SetVoWiFi(r.Context(), id, req); err != nil {
+		s.serverError(w, err)
+		return
+	}
+	for _, svc := range s.Devices.Services() {
+		if svc.DeviceID() == id {
+			snap := svc.Snapshot()
+			svc.ApplyVoWiFiConfig(vowifi.Config{
+				Enabled:      req.Enabled,
+				EPDG:         req.EPDG,
+				AKAPrime:     req.AKAPrime,
+				AutoAirplane: req.AutoAirplane,
+				SMSC:         snap.Identity.SMSC,
+			})
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, req)
 }
 
 func (s *Server) deviceVoWiFiProbe(w http.ResponseWriter, r *http.Request) {

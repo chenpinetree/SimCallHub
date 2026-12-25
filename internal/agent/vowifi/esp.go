@@ -30,17 +30,19 @@ const (
 
 // IPsec3GPPSA holds the inner transport-mode ESP parameters negotiated via SIP sec-agree (3GPP TS 33.203).
 type IPsec3GPPSA struct {
-	ClientSPIC uint32
-	ClientSPIS uint32
-	ServerSPIC uint32
-	ServerSPIS uint32
-	PortC      uint16
-	PortS      uint16
-	Alg        string // "hmac-sha-1-96" or "hmac-md5-96"
-	EAlg       string // "null" or "aes-cbc"
-	IK         []byte
-	CK         []byte
-	seqOut     atomic.Uint32
+	ClientSPIC  uint32
+	ClientSPIS  uint32
+	ServerSPIC  uint32
+	ServerSPIS  uint32
+	PortC       uint16
+	PortS       uint16
+	ServerPortC uint16
+	ServerPortS uint16
+	Alg         string // "hmac-sha-1-96" or "hmac-md5-96"
+	EAlg        string // "null" or "aes-cbc"
+	IK          []byte
+	CK          []byte
+	seqOut      atomic.Uint32
 }
 
 // ESPTunnel provides a pure-Go user-space RFC 4303 ESP tunnel with built-in IPv6/IPv4 UDP framing,

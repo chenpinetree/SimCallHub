@@ -22,6 +22,7 @@ import (
 	"github.com/chenpinetree/SimCallHub/internal/agent/pdu"
 	"github.com/chenpinetree/SimCallHub/internal/agent/store"
 	"github.com/chenpinetree/SimCallHub/internal/agent/transport"
+	"github.com/chenpinetree/SimCallHub/internal/agent/vowifi"
 )
 
 const (
@@ -80,6 +81,8 @@ type Options struct {
 	// empty directory turns recording off.
 	RecordingDir  string
 	KeepRecording func(ctx context.Context, deviceID string, byAssistant bool) bool
+	// VoWiFiConfig loads persisted per-device VoWiFi settings when a modem connects.
+	VoWiFiConfig func(ctx context.Context, deviceID string) (vowifi.Config, error)
 }
 
 // Snapshot is what the web UI shows about the modem.
@@ -101,6 +104,7 @@ type Snapshot struct {
 	Calls      []CallInfo
 	Audio      AudioState
 	Assistant  AssistantState
+	VoWiFi     vowifi.Status
 }
 
 // ErrOffline is returned by device operations while no modem is connected.
@@ -146,6 +150,8 @@ type Service struct {
 	rebootNext   bool
 	initFailures int
 	radioCycled  bool
+
+	vowifi *vowifi.Client
 }
 
 func New(opts Options, st *store.Store, log *slog.Logger) *Service {
@@ -162,14 +168,118 @@ func New(opts Options, st *store.Store, log *slog.Logger) *Service {
 	if opts.PingTimeout == 0 {
 		opts.PingTimeout = pingTimeout
 	}
-	return &Service{
+	s := &Service{
 		opts:     opts,
 		store:    st,
 		log:      log.With("endpoint", opts.Transport.Describe()),
 		hub:      hub,
 		ops:      make(chan op),
-		snapshot: Snapshot{Endpoint: opts.Transport.Describe()},
+		snapshot: Snapshot{Endpoint: opts.Transport.Describe(), VoWiFi: vowifi.Status{State: vowifi.StateDisabled}},
 	}
+	s.vowifi = vowifi.NewClient(vowifi.ClientOptions{
+		WithAT: func(ctx context.Context, fn func(context.Context, vowifi.ATRunner) error) error {
+			return s.Do(ctx, func(ctx context.Context, m *modem.Modem) error {
+				return fn(ctx, modemATRunner{m: m})
+			})
+		},
+		OnSMS: func(ctx context.Context, hexPDU string) error {
+			return s.saveVoWiFiSMS(ctx, hexPDU)
+		},
+		OnStatus: func(st vowifi.Status) {
+			s.update(func(snap *Snapshot) {
+				snap.VoWiFi = st
+				if st.PhoneNumber != "" && snap.Identity.Number == "" {
+					snap.Identity.Number = st.PhoneNumber
+				}
+			})
+			if st.State == vowifi.StateRegistered && s.opts.VoWiFiConfig != nil {
+				if cfg, err := s.opts.VoWiFiConfig(context.Background(), s.DeviceID()); err == nil && cfg.AutoAirplane {
+					if snap := s.Snapshot(); snap.Connected && snap.Modem.Functionality != modem.FunAirplane {
+						go func() {
+							_ = s.SetRadio(context.Background(), false)
+						}()
+					}
+				}
+			}
+		},
+		OnEvent: func(level, text string) {
+			s.note(context.Background(), level, text)
+		},
+	})
+	return s
+}
+
+// VoWiFiRegistered reports whether this device currently has an active VoWiFi IMS registration.
+func (s *Service) VoWiFiRegistered() bool {
+	return s.vowifi != nil && s.vowifi.IsRegistered()
+}
+
+// ApplyVoWiFiConfig starts, restarts, or stops this device's always-on VoWiFi client.
+func (s *Service) ApplyVoWiFiConfig(cfg vowifi.Config) {
+	if s.vowifi == nil {
+		return
+	}
+	s.vowifi.ApplyConfig(cfg)
+}
+
+func (s *Service) syncVoWiFi(ctx context.Context, smsc string) {
+	if s.vowifi == nil || s.opts.VoWiFiConfig == nil {
+		return
+	}
+	cfg, err := s.opts.VoWiFiConfig(ctx, s.DeviceID())
+	if err != nil {
+		return
+	}
+	cfg.SMSC = smsc
+	s.vowifi.ApplyConfig(cfg)
+}
+
+func (s *Service) stopVoWiFi() {
+	if s.vowifi != nil {
+		s.vowifi.Stop()
+	}
+}
+
+func (s *Service) saveVoWiFiSMS(ctx context.Context, hexPDU string) error {
+	seg, err := pdu.Decode(hexPDU)
+	if errors.Is(err, pdu.ErrNotDeliver) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	upper := strings.ToUpper(hexPDU)
+	sum := sha256.Sum256([]byte(s.DeviceID() + "|vowifi|" + upper))
+	legacy := sha256.Sum256([]byte(upper))
+	if _, err := s.store.SaveSegment(ctx, store.Segment{
+		PDUHash:    hex.EncodeToString(sum[:]),
+		LegacyHash: hex.EncodeToString(legacy[:]),
+		DeviceID:   s.DeviceID(),
+		PDU:        hexPDU,
+		Sender:     seg.Sender,
+		SentAt:     seg.SentAt,
+		ReceivedAt: now,
+		Ref:        seg.Ref,
+		Total:      seg.Total,
+		Seq:        seg.Seq,
+		Body:       seg.Text,
+		Binary:     seg.Binary,
+		Port:       seg.Port,
+	}); err != nil {
+		return err
+	}
+	created, err := s.store.AssemblePending(ctx, now, partialAfter, finalizeMMS)
+	if err != nil {
+		return err
+	}
+	if len(created) > 0 {
+		s.hub.Publish(TopicMessages)
+		if s.opts.OnMessages != nil {
+			s.opts.OnMessages(created)
+		}
+	}
+	return nil
 }
 
 // DeviceID returns the IMEI-based id, or "" before the modem answered.
@@ -273,6 +383,7 @@ func (s *Service) serve(ctx context.Context, port io.ReadWriteCloser) error {
 	defer s.stopAllRinging()
 	// The audio port borrows this connection; close it first.
 	defer s.stopAudio(context.WithoutCancel(ctx), nil)
+	defer s.stopVoWiFi()
 	defer s.update(func(snap *Snapshot) { snap.Calls, snap.Assistant = nil, AssistantState{} })
 	if err := m.Init(ctx); err != nil {
 		return err
@@ -345,6 +456,7 @@ func (s *Service) serve(ctx context.Context, port io.ReadWriteCloser) error {
 			}
 			haveIdentity = true
 			s.update(func(snap *Snapshot) { snap.Identity = id })
+			s.syncVoWiFi(ctx, id.SMSC)
 		}
 		if !smsReady {
 			if smsReady, err = s.prepare(ctx, m, status); err != nil || !smsReady {

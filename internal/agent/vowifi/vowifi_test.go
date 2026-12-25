@@ -291,3 +291,35 @@ func TestIMSDigestAndSIPParsing(t *testing.T) {
 		t.Fatalf("parseUDPIPPacketWithInner failed: ok=%v dg=%+v", ok, dg)
 	}
 }
+
+func TestRPDataAndSMSOverIP(t *testing.T) {
+	// Test MO RP-DATA encode + decode roundtrip (with leading 00 SMSC byte stripped)
+	submitHex := "0011000B916175426754F3000004F4F29C0E"
+	rpBytes, err := EncodeRPDataMS2Net(42, "+12063130004", submitHex)
+	if err != nil {
+		t.Fatalf("EncodeRPDataMS2Net failed: %v", err)
+	}
+	dec, err := DecodeRPMessage(rpBytes)
+	if err != nil {
+		t.Fatalf("DecodeRPMessage failed: %v", err)
+	}
+	if dec.MTI != rpMTIDataMS2Net || dec.Ref != 42 || dec.HexPDU != submitHex {
+		t.Fatalf("RP-DATA roundtrip mismatch: %+v", dec)
+	}
+
+	// Test MT RP-ACK encode + decode
+	ack := EncodeRPAckMS2Net(7)
+	decAck, err := DecodeRPMessage(ack)
+	if err != nil || decAck.MTI != rpMTIAckMS2Net || decAck.Ref != 7 {
+		t.Fatalf("RP-ACK mismatch: %+v err=%v", decAck, err)
+	}
+
+	// Test phone number extraction from P-Associated-URI
+	num := extractPhoneNumber([]string{
+		"<sip:310240353454717@ims.mnc240.mcc310.3gppnetwork.org>",
+		"<sip:+16572476453@msg.pc.t-mobile.com>",
+	})
+	if num != "+16572476453" {
+		t.Fatalf("extractPhoneNumber = %q, want +16572476453", num)
+	}
+}

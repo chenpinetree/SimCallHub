@@ -63,6 +63,8 @@ func (s *Service) canSend() error {
 		return ErrOffline
 	case !snap.Device.Enabled:
 		return errors.New("设备已停用，请先在设备页启用")
+	case s.VoWiFiRegistered():
+		return nil
 	case snap.Modem.SIM != modem.SIMReady || !snap.SMSReady:
 		return ErrNotReady
 	}
@@ -72,10 +74,15 @@ func (s *Service) canSend() error {
 func (s *Service) deliver(msg store.Message) {
 	ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 	defer cancel()
-	err := s.Do(ctx, func(ctx context.Context, m *modem.Modem) error {
-		_, err := m.SendSMS(ctx, msg.Sender, msg.Body)
-		return friendly(err)
-	})
+	var err error
+	if s.VoWiFiRegistered() {
+		err = s.vowifi.SendSMS(ctx, msg.Sender, msg.Body)
+	} else {
+		err = s.Do(ctx, func(ctx context.Context, m *modem.Modem) error {
+			_, err := m.SendSMS(ctx, msg.Sender, msg.Body)
+			return friendly(err)
+		})
+	}
 	status, text := store.StatusSent, ""
 	if err != nil {
 		status, text = store.StatusFailed, err.Error()
