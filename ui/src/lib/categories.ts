@@ -58,3 +58,55 @@ export const sourceLabel: Record<string, string> = {
   manual: "手动",
   "": "待分类",
 };
+
+export const CLASSIFIER_PROMPT_CHANGED_KEY = "simcallhub.classifierPromptChanged";
+const SMS_CATEGORY_ORDER_KEY = "simcallhub.smsCategoryOrder";
+
+export function loadCategoryOrder(): string[] {
+  try {
+    const raw = localStorage.getItem(SMS_CATEGORY_ORDER_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCategoryOrder(order: string[]): void {
+  try {
+    localStorage.setItem(SMS_CATEGORY_ORDER_KEY, JSON.stringify(order));
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
+
+export function renameCategoryOrder(renames: { from: string; to: string }[]): void {
+  if (!renames.length) return;
+  const order = loadCategoryOrder();
+  if (!order.length) return;
+  const map = new Map(renames.map((r) => [r.from, r.to]));
+  const seen = new Set<string>();
+  const next: string[] = [];
+  for (const name of order) {
+    const mapped = map.get(name) ?? name;
+    if (!seen.has(mapped)) {
+      seen.add(mapped);
+      next.push(mapped);
+    }
+  }
+  saveCategoryOrder(next);
+}
+
+export function sortCategoriesByOrder(names: string[], savedOrder: string[]): string[] {
+  if (!savedOrder.length) return names;
+  const rank = new Map(savedOrder.map((n, i) => [n, i]));
+  return [...names].sort((a, b) => {
+    const ra = rank.get(a);
+    const rb = rank.get(b);
+    if (ra !== undefined && rb !== undefined) return ra - rb;
+    if (ra !== undefined) return -1;
+    if (rb !== undefined) return 1;
+    return 0;
+  });
+}

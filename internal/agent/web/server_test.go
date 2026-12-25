@@ -982,3 +982,48 @@ func TestMultiUserRBACAndDeviceIsolation(t *testing.T) {
 		t.Fatalf("deleted alice session status = %d", code)
 	}
 }
+
+func TestClassifierRenameSyncsSkipCategories(t *testing.T) {
+	e := newTestEnv(t)
+	e.login(t)
+
+	// Configure skipCategories containing "验证码" and "营销推广".
+	if code := e.call(t, "PUT", "/api/settings/notify/rules", map[string]any{
+		"sms":            true,
+		"skipCategories": []string{"验证码", "营销推广"},
+	}, nil); code != http.StatusOK {
+		t.Fatalf("put notify rules = %d", code)
+	}
+
+	cats := classify.DefaultCategories()
+	cats[0].Name = "动态码"
+	if code := e.call(t, "PUT", "/api/settings/classifier", map[string]any{
+		"enabled":    false,
+		"provider":   "openai",
+		"baseUrl":    "https://api.example.com/v1",
+		"model":      "m",
+		"categories": cats,
+		"renames":    []map[string]string{{"from": "验证码", "to": "动态码"}},
+	}, nil); code != http.StatusOK {
+		t.Fatalf("put classifier = %d", code)
+	}
+
+	var notifyOut struct {
+		Rules struct {
+			SkipCategories []string `json:"skipCategories"`
+		} `json:"rules"`
+	}
+	if code := e.call(t, "GET", "/api/settings/notify", nil, &notifyOut); code != http.StatusOK {
+		t.Fatalf("get notify = %d", code)
+	}
+	if len(notifyOut.Rules.SkipCategories) != 2 || notifyOut.Rules.SkipCategories[0] != "动态码" || notifyOut.Rules.SkipCategories[1] != "营销推广" {
+		t.Fatalf("skipCategories = %v, want [动态码 营销推广]", notifyOut.Rules.SkipCategories)
+	}
+
+	// Historical messages should NOT be auto-reset or touched.
+	var list struct{ Items []conversationJSON }
+	e.call(t, "GET", "/api/conversations", nil, &list)
+	if len(list.Items) == 0 || list.Items[0].Last.Category == "动态码" {
+		t.Fatalf("historical message category should remain unchanged without reclassify, got %+v", list.Items)
+	}
+}

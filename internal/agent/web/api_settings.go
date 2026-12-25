@@ -57,11 +57,17 @@ func (s *Server) getCategories(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type categoryRename struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
 // classifierRequest is a configuration from the form. APIKey nil keeps the
 // stored key; "" removes it.
 type classifierRequest struct {
 	classify.Config
-	APIKey *string `json:"apiKey"`
+	APIKey  *string          `json:"apiKey"`
+	Renames []categoryRename `json:"renames"`
 }
 
 func (req *classifierRequest) normalise() {
@@ -70,6 +76,10 @@ func (req *classifierRequest) normalise() {
 	for i := range req.Categories {
 		req.Categories[i].Name = strings.TrimSpace(req.Categories[i].Name)
 		req.Categories[i].Description = strings.TrimSpace(req.Categories[i].Description)
+	}
+	for i := range req.Renames {
+		req.Renames[i].From = strings.TrimSpace(req.Renames[i].From)
+		req.Renames[i].To = strings.TrimSpace(req.Renames[i].To)
 	}
 	if req.APIKey != nil {
 		key := strings.TrimSpace(*req.APIKey)
@@ -133,9 +143,47 @@ func (s *Server) putClassifier(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	s.syncRenamedSkipCategories(r.Context(), req.Renames, req.Config.Has)
 	s.Devices.Note(r.Context(), "info", "短信分类设置已更新")
 	s.Worker.Wake()
 	s.getClassifier(w, r)
+}
+
+func (s *Server) syncRenamedSkipCategories(ctx context.Context, renames []categoryRename, has func(string) bool) {
+	if len(renames) == 0 {
+		return
+	}
+	mapping := make(map[string]string, len(renames))
+	for _, rn := range renames {
+		if rn.From != "" && rn.To != "" && rn.From != rn.To && has(rn.To) {
+			mapping[rn.From] = rn.To
+		}
+	}
+	if len(mapping) == 0 {
+		return
+	}
+	ncfg, err := s.Settings.Notify(ctx)
+	if err != nil || len(ncfg.Rules.SkipCategories) == 0 {
+		return
+	}
+	changed := false
+	seen := make(map[string]bool, len(ncfg.Rules.SkipCategories))
+	next := make([]string, 0, len(ncfg.Rules.SkipCategories))
+	for _, cat := range ncfg.Rules.SkipCategories {
+		if target, ok := mapping[cat]; ok {
+			cat = target
+			changed = true
+		}
+		if !seen[cat] {
+			seen[cat] = true
+			next = append(next, cat)
+		}
+	}
+	if !changed {
+		return
+	}
+	ncfg.Rules.SkipCategories = next
+	_ = s.Settings.SetNotifyRules(ctx, ncfg.Rules)
 }
 
 func (s *Server) testClassifier(w http.ResponseWriter, r *http.Request) {

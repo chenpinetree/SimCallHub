@@ -6,7 +6,7 @@ import { AlertCircle, ArrowLeft, Check, Copy, Download, Inbox, Loader2, MessageS
 import { api, type CategoriesResponse, type Conversation, type Finding, type Message, type MMSPart, type Page, type Status } from "../lib/api";
 import { useStatus } from "../lib/hooks";
 import { bytes, dateTime, shortTime } from "../lib/format";
-import { categoryStyle, sourceLabel } from "../lib/categories";
+import { categoryStyle, loadCategoryOrder, saveCategoryOrder, sortCategoriesByOrder, sourceLabel } from "../lib/categories";
 import { deviceName, knownDevices, sendState } from "../lib/devices";
 import { isPersonalNumber, smsParts } from "../lib/sms";
 import { usePrefs } from "../lib/prefs";
@@ -66,7 +66,43 @@ export function Messages() {
   });
   const items = useMemo(() => list.data?.pages.flatMap((p) => p.items) ?? [], [list.data]);
   const total = list.data?.pages[0]?.total ?? 0;
-  const categories = Object.entries(status?.messages.categories ?? {}).sort((a, b) => b[1] - a[1]);
+  const { data: classifier } = useQuery({ queryKey: ["categories"], queryFn: () => api.get<CategoriesResponse>("/api/categories") });
+  const [categoryOrder, setCategoryOrder] = useState<string[]>(() => loadCategoryOrder());
+  const [draggingCategory, setDraggingCategory] = useState<string | null>(null);
+  const [dragOverCategory, setDragOverCategory] = useState<string | null>(null);
+
+  const categories = useMemo(() => {
+    const counts = status?.messages.categories ?? {};
+    const configured = (classifier?.categories ?? []).map((c) => c.name).filter(Boolean);
+    const allNames: string[] = [];
+    const seen = new Set<string>();
+    for (const name of configured) {
+      if (!seen.has(name)) {
+        seen.add(name);
+        allNames.push(name);
+      }
+    }
+    for (const [name, n] of Object.entries(counts)) {
+      if (n > 0 && !seen.has(name)) {
+        seen.add(name);
+        allNames.push(name);
+      }
+    }
+    return sortCategoriesByOrder(allNames, categoryOrder).map((name): [string, number] => [name, counts[name] ?? 0]);
+  }, [classifier?.categories, status?.messages.categories, categoryOrder]);
+
+  const reorderCategory = (fromName: string, toName: string) => {
+    if (!fromName || !toName || fromName === toName) return;
+    const current = categories.map(([name]) => name);
+    const fromIdx = current.indexOf(fromName);
+    const toIdx = current.indexOf(toName);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const next = [...current];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    setCategoryOrder(next);
+    saveCategoryOrder(next);
+  };
   const pending = status?.messages.pending ?? 0;
   const isOpen = openDevice !== null && openPeer !== null;
 
@@ -121,7 +157,40 @@ export function Messages() {
                 未读 {status?.messages.unread ? status.messages.unread : ""}
               </FilterChip>
               {categories.map(([name, n]) => (
-                <FilterChip key={name} active={category === name} dot={categoryStyle(name).dot} onClick={() => update({ category: category === name ? null : name, since: null })}>
+                <FilterChip
+                  key={name}
+                  active={category === name}
+                  dot={categoryStyle(name).dot}
+                  draggable
+                  dragging={draggingCategory === name}
+                  dragOver={dragOverCategory === name && draggingCategory !== name}
+                  onDragStart={(e) => {
+                    setDraggingCategory(name);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", name);
+                  }}
+                  onDragOver={(e) => {
+                    if (!draggingCategory || draggingCategory === name) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragOverCategory !== name) setDragOverCategory(name);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverCategory === name) setDragOverCategory(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const from = draggingCategory || e.dataTransfer.getData("text/plain");
+                    reorderCategory(from, name);
+                    setDraggingCategory(null);
+                    setDragOverCategory(null);
+                  }}
+                  onDragEnd={() => {
+                    setDraggingCategory(null);
+                    setDragOverCategory(null);
+                  }}
+                  onClick={() => update({ category: category === name ? null : name, since: null })}
+                >
                   {name} <span className="text-subtle">{n}</span>
                 </FilterChip>
               ))}
@@ -193,13 +262,49 @@ export function Messages() {
   );
 }
 
-function FilterChip({ active, onClick, children, dot }: { active: boolean; onClick: () => void; children: ReactNode; dot?: string }) {
+function FilterChip({
+  active,
+  onClick,
+  children,
+  dot,
+  draggable,
+  dragging,
+  dragOver,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onDragEnd,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
+  dot?: string;
+  draggable?: boolean;
+  dragging?: boolean;
+  dragOver?: boolean;
+  onDragStart?: React.DragEventHandler<HTMLButtonElement>;
+  onDragOver?: React.DragEventHandler<HTMLButtonElement>;
+  onDragLeave?: React.DragEventHandler<HTMLButtonElement>;
+  onDrop?: React.DragEventHandler<HTMLButtonElement>;
+  onDragEnd?: React.DragEventHandler<HTMLButtonElement>;
+}) {
   return (
     <button
       type="button"
       onClick={onClick}
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      onDragEnd={onDragEnd}
+      title={draggable ? "可拖拽调整排序" : undefined}
       className={clsx(
         "inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap ring-1 transition ring-inset",
+        draggable && "cursor-grab active:cursor-grabbing",
+        dragging && "opacity-50",
+        dragOver && "ring-2 ring-accent",
         active ? "bg-accent/12 text-fg ring-accent/40" : "bg-panel-2 text-muted ring-line hover:text-fg",
       )}
     >

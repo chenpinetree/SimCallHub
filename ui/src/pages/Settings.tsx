@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight, BellRing, Bot, Brain, CheckCircle2, Cloud, CreditCard, Cpu, Eye, FlaskConical, Monitor, Moon, Palette, PhoneCall, Plus, RotateCcw, Save, ScrollText, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, Users, Wand2, type LucideIcon } from "lucide-react";
 import { api, ApiError, type AssistantSettings, type Category, type ClassifierConfig, type ClassifierSettings, type ClassifyLog, type CloudSettings, type Finding, type PermissionKey, type SipSettings } from "../lib/api";
+import { CLASSIFIER_PROMPT_CHANGED_KEY, renameCategoryOrder } from "../lib/categories";
 import { hasPerm, useSession } from "../lib/auth";
 import { knownDevices } from "../lib/devices";
 import { useStatus } from "../lib/hooks";
@@ -234,13 +235,24 @@ function ClassifierSection() {
   const { data: status } = useStatus();
   const { data } = useQuery({ queryKey: ["classifier"], queryFn: () => api.get<ClassifierSettings>("/api/settings/classifier"), refetchInterval: 15000 });
   const [form, setForm] = useState<ClassifierConfig | null>(null);
+  const [originNames, setOriginNames] = useState<string[]>([]);
   const [apiKey, setApiKey] = useState<string | null>(null); // null: keep stored key
   const [busy, setBusy] = useState<"save" | "test" | "reclassify" | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
+  const [promptChangedPending, setPromptChangedPending] = useState(() => {
+    try {
+      return localStorage.getItem(CLASSIFIER_PROMPT_CHANGED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
-    if (data && !form) setForm({ enabled: data.enabled, provider: data.provider, baseUrl: data.baseUrl, model: data.model, categories: data.categories });
+    if (data && !form) {
+      setForm({ enabled: data.enabled, provider: data.provider, baseUrl: data.baseUrl, model: data.model, categories: data.categories });
+      setOriginNames(data.categories.map((c) => c.name));
+    }
   }, [data, form]);
 
   if (!data || !form) {
@@ -255,7 +267,18 @@ function ClassifierSection() {
     setForm({ ...form, ...patch });
     setTestResult(null);
   };
-  const payload = () => ({ ...form, apiKey: apiKey === null ? undefined : apiKey });
+  const computeRenames = () => {
+    const out: { from: string; to: string }[] = [];
+    for (let i = 0; i < form.categories.length; i++) {
+      const from = (originNames[i] ?? "").trim();
+      const to = form.categories[i].name.trim();
+      if (from && to && from !== to) out.push({ from, to });
+    }
+    return out;
+  };
+  const payload = () => ({ ...form, apiKey: apiKey === null ? undefined : apiKey, renames: computeRenames() });
+  const categoriesEdited = JSON.stringify(form.categories) !== JSON.stringify(data.categories);
+  const showReclassifyHint = categoriesEdited || promptChangedPending;
   const dirty =
     apiKey !== null ||
     JSON.stringify({ ...form }) !== JSON.stringify({ enabled: data.enabled, provider: data.provider, baseUrl: data.baseUrl, model: data.model, categories: data.categories });
@@ -263,9 +286,24 @@ function ClassifierSection() {
   const save = async () => {
     setBusy("save");
     try {
+      const renames = computeRenames();
+      const hadCatChange = categoriesEdited;
       const next = await api.put<ClassifierSettings>("/api/settings/classifier", payload());
       qc.setQueryData(["classifier"], next);
+      setOriginNames(next.categories.map((c) => c.name));
+      renameCategoryOrder(renames);
+      if (hadCatChange) {
+        try {
+          localStorage.setItem(CLASSIFIER_PROMPT_CHANGED_KEY, "1");
+        } catch {
+          // ignore
+        }
+        setPromptChangedPending(true);
+      }
+      qc.invalidateQueries({ queryKey: ["categories"] });
       qc.invalidateQueries({ queryKey: ["status"] });
+      qc.invalidateQueries({ queryKey: ["conversations"] });
+      qc.invalidateQueries({ queryKey: ["notify"] });
       setApiKey(null);
       toast.ok("分类设置已保存");
     } catch (e) {
@@ -292,6 +330,12 @@ function ClassifierSection() {
     setBusy("reclassify");
     try {
       const r = await api.post<{ affected: number }>("/api/settings/classifier/reclassify");
+      try {
+        localStorage.removeItem(CLASSIFIER_PROMPT_CHANGED_KEY);
+      } catch {
+        // ignore
+      }
+      setPromptChangedPending(false);
       toast.ok(`已将 ${r.affected} 条短信加入重新分类队列`);
       qc.invalidateQueries({ queryKey: ["status"] });
     } catch (e) {
@@ -415,7 +459,16 @@ function ClassifierSection() {
 
         </Collapsible>
 
-        <CategoryEditor categories={form.categories} defaults={data.defaultCategories} onChange={(categories) => set({ categories })} editable={pro} />
+        <CategoryEditor
+          categories={form.categories}
+          defaults={data.defaultCategories}
+          origins={originNames}
+          onChange={(categories, nextOrigins) => {
+            if (nextOrigins) setOriginNames(nextOrigins);
+            set({ categories });
+          }}
+          editable={pro}
+        />
 
         {testResult && (
           <Alert tone={testResult.ok ? "ok" : "bad"} title={testResult.ok ? "连接正常" : "连接失败"}>
@@ -423,7 +476,7 @@ function ClassifierSection() {
           </Alert>
         )}
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="primary" icon={Save} loading={busy === "save"} disabled={!dirty} onClick={save}>
             保存设置
           </Button>
@@ -433,6 +486,11 @@ function ClassifierSection() {
           <Button variant="ghost" icon={RotateCcw} onClick={() => setConfirmAll(true)}>
             重新分类全部短信
           </Button>
+          {showReclassifyHint && (
+            <span className="text-xs font-medium text-bad">
+              分类名称或提示词已修改，可能影响分类逻辑，建议点击「重新分类全部短信」（短信较多时会消耗一定 Token）
+            </span>
+          )}
         </div>
 
         <Collapsible icon={ShieldCheck} title="隐私保护：发送前自动脱敏" subtitle="看看大模型实际会收到什么">
@@ -557,7 +615,19 @@ function Playground({ form, apiKey }: { form: ClassifierConfig; apiKey: string |
   );
 }
 
-function CategoryEditor({ categories, defaults, onChange, editable }: { categories: Category[]; defaults: Category[]; onChange: (c: Category[]) => void; editable: boolean }) {
+function CategoryEditor({
+  categories,
+  defaults,
+  origins,
+  onChange,
+  editable,
+}: {
+  categories: Category[];
+  defaults: Category[];
+  origins: string[];
+  onChange: (c: Category[], nextOrigins?: string[]) => void;
+  editable: boolean;
+}) {
   const update = (i: number, patch: Partial<Category>) => onChange(categories.map((c, j) => (j === i ? { ...c, ...patch } : c)));
   return (
     <div className="space-y-3">
@@ -567,10 +637,15 @@ function CategoryEditor({ categories, defaults, onChange, editable }: { categori
         </div>
         {editable && (
           <div className="flex gap-2">
-            <Button size="sm" variant="ghost" icon={RotateCcw} onClick={() => onChange(defaults)}>
+            <Button size="sm" variant="ghost" icon={RotateCcw} onClick={() => onChange(defaults, defaults.map((c) => c.name))}>
               恢复默认
             </Button>
-            <Button size="sm" icon={Plus} disabled={categories.length >= 20} onClick={() => onChange([...categories, { name: "", description: "" }])}>
+            <Button
+              size="sm"
+              icon={Plus}
+              disabled={categories.length >= 20}
+              onClick={() => onChange([...categories, { name: "", description: "" }], [...origins, ""])}
+            >
               添加类别
             </Button>
           </div>
@@ -582,7 +657,18 @@ function CategoryEditor({ categories, defaults, onChange, editable }: { categori
             <div key={i} className="grid gap-2 rounded-2xl bg-panel-2 p-3 ring-1 ring-line sm:grid-cols-[160px_1fr_auto]">
               <Input value={c.name} maxLength={12} onChange={(e) => update(i, { name: e.target.value })} placeholder="类别名称" />
               <Input value={c.description} onChange={(e) => update(i, { description: e.target.value })} placeholder="告诉大模型这一类包含什么样的短信" />
-              <Button variant="ghost" icon={Trash2} disabled={categories.length <= 1} onClick={() => onChange(categories.filter((_, j) => j !== i))} aria-label="删除类别" />
+              <Button
+                variant="ghost"
+                icon={Trash2}
+                disabled={categories.length <= 1}
+                onClick={() =>
+                  onChange(
+                    categories.filter((_, j) => j !== i),
+                    origins.filter((_, j) => j !== i),
+                  )
+                }
+                aria-label="删除类别"
+              />
             </div>
           ))}
           <p className="text-xs text-muted">描述会原样发给大模型，写得越具体分得越准。修改后记得保存，并可以“重新分类全部短信”。</p>
