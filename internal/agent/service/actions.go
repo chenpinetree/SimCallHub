@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
+	"time"
 
 	"github.com/chenpinetree/SimCallHub/internal/agent/modem"
+	"github.com/chenpinetree/SimCallHub/internal/agent/vowifi"
 )
 
 // ErrLastAttempt means the operation would use the SIM's last PIN attempt;
@@ -179,4 +182,131 @@ func (s *Service) Console(ctx context.Context, cmd string) ([]string, error) {
 // Refresh re-reads the modem status now instead of at the next poll.
 func (s *Service) Refresh(ctx context.Context) error {
 	return s.Do(ctx, func(context.Context, *modem.Modem) error { return nil })
+}
+
+// VoWiFiProbeReport summarizes an online VoWiFi ePDG/EAP-AKA diagnostic run.
+type VoWiFiProbeReport struct {
+	OK          bool     `json:"ok"`
+	IMSI        string   `json:"imsi,omitempty"`
+	MCC         string   `json:"mcc,omitempty"`
+	MNC         string   `json:"mnc,omitempty"`
+	EPDGHost    string   `json:"epdgHost,omitempty"`
+	ResolvedIPs []string `json:"resolvedIps,omitempty"`
+	EPDGIP      string   `json:"epdgIp,omitempty"`
+	NATDetected bool     `json:"natDetected,omitempty"`
+	DHGroup     uint16   `json:"dhGroup,omitempty"`
+	EncrKeyBits int      `json:"encrKeyBits,omitempty"`
+	EAPMethod   string   `json:"eapMethod,omitempty"`
+	IMSIPv4     []string `json:"imsIpv4,omitempty"`
+	IMSIPv6     []string `json:"imsIpv6,omitempty"`
+	PCSCFv4     []string `json:"pcscfIpv4,omitempty"`
+	PCSCFv6     []string `json:"pcscfIpv6,omitempty"`
+	DNSv4       []string `json:"dnsIpv4,omitempty"`
+	DNSv6       []string `json:"dnsIpv6,omitempty"`
+	Logs        []string `json:"logs"`
+	Error       string   `json:"error,omitempty"`
+}
+
+type modemATRunner struct{ m *modem.Modem }
+
+func (a modemATRunner) RunAT(ctx context.Context, cmd string, timeout time.Duration) ([]string, error) {
+	return a.m.Raw(ctx, cmd, timeout)
+}
+
+func ipStrings(ips []net.IP) []string {
+	if len(ips) == 0 {
+		return nil
+	}
+	out := make([]string, len(ips))
+	for i, ip := range ips {
+		out[i] = ip.String()
+	}
+	return out
+}
+
+// ProbeVoWiFi runs a non-destructive Phase 1 ePDG + USIM EAP-AKA probe on the active modem.
+func (s *Service) ProbeVoWiFi(ctx context.Context, epdgOverride string, akaPrime bool) (*VoWiFiProbeReport, error) {
+	report := &VoWiFiProbeReport{Logs: []string{}}
+	logf := func(format string, args ...any) {
+		report.Logs = append(report.Logs, fmt.Sprintf(format, args...))
+	}
+
+	err := s.Do(ctx, func(ctx context.Context, m *modem.Modem) error {
+		at := modemATRunner{m: m}
+		id, err := vowifi.ReadSIMIdentity(ctx, at)
+		if err != nil {
+			return err
+		}
+		report.IMSI = id.IMSI
+		report.MCC = id.MCC
+		report.MNC = id.MNC
+		logf("读取 SIM 身份成功: IMSI=%s (MCC=%s, MNC=%s)", id.IMSI, id.MCC, id.MNC)
+
+		host := id.EPDGHost
+		if strings.TrimSpace(epdgOverride) != "" {
+			host = strings.TrimSpace(epdgOverride)
+		}
+		report.EPDGHost = host
+
+		var epdgIP net.IP
+		if parsed := net.ParseIP(host); parsed != nil {
+			epdgIP = parsed
+			report.ResolvedIPs = []string{parsed.String()}
+			logf("使用指定 ePDG IP: %s", epdgIP)
+		} else {
+			logf("正在解析 ePDG 域名: %s", host)
+			ips, err := vowifi.ResolveEPDG(ctx, host)
+			if err != nil {
+				return err
+			}
+			report.ResolvedIPs = ipStrings(ips)
+			epdgIP = ips[0]
+			logf("DNS 解析成功: %v（选用 %s）", report.ResolvedIPs, epdgIP)
+		}
+
+		usim, err := vowifi.OpenUSIM(ctx, at)
+		if err != nil {
+			return err
+		}
+		defer usim.Close(ctx)
+		logf("已打开 USIM 逻辑通道 (AID=%s)", usim.AID())
+
+		res, err := vowifi.ProbeEPDG(ctx, vowifi.ProbeConfig{
+			EPDGIP:   epdgIP,
+			Identity: id,
+			SIM:      usim,
+			UsePrime: akaPrime,
+			Timeout:  25 * time.Second,
+			Logf: func(format string, args ...any) {
+				logf("[IKEv2] "+format, args...)
+			},
+		})
+		if err != nil {
+			return err
+		}
+
+		report.OK = true
+		report.EPDGIP = res.EPDGIP.String()
+		report.NATDetected = res.NATDetected
+		report.DHGroup = res.DHGroup
+		report.EncrKeyBits = res.EncrKeyBits
+		report.EAPMethod = res.EAPMethod
+		report.IMSIPv4 = ipStrings(res.IMSIPv4)
+		report.IMSIPv6 = ipStrings(res.IMSIPv6)
+		report.PCSCFv4 = ipStrings(res.PCSCFv4)
+		report.PCSCFv6 = ipStrings(res.PCSCFv6)
+		report.DNSv4 = ipStrings(res.DNSv4)
+		report.DNSv6 = ipStrings(res.DNSv6)
+		logf("VoWiFi ePDG 建链成功！认证=%s, IMS IPv4=%v, IMS IPv6=%v, P-CSCF v4=%v, P-CSCF v6=%v",
+			report.EAPMethod, report.IMSIPv4, report.IMSIPv6, report.PCSCFv4, report.PCSCFv6)
+		return nil
+	})
+	if err != nil {
+		report.Error = friendly(err).Error()
+		logf("探测失败: %s", report.Error)
+		s.note(ctx, "warn", "VoWiFi 探测失败："+report.Error)
+		return report, nil
+	}
+	s.note(ctx, "info", fmt.Sprintf("VoWiFi 探测成功：%s (%s)", report.EPDGHost, report.EAPMethod))
+	return report, nil
 }

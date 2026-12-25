@@ -142,6 +142,7 @@ export function Device() {
                   <PowerCard d={d} />
                   {pro && <ScanModeCard d={d} scanModes={status.scanModes} />}
                 </div>
+                <VoWiFiProbeCard d={d} />
                 {pro ? <ConsoleCard d={d} /> : <p className="text-xs text-subtle">切换到专业模式后，这里还有网络制式锁定、服务小区参数和 AT 控制台。</p>}
               </>
             )}
@@ -610,6 +611,112 @@ function Metric({ label, value, unit, good }: { label: string; value: number; un
         <span className="ml-1 text-[11px] font-normal text-muted">{unit}</span>
       </div>
     </div>
+  );
+}
+
+interface VoWiFiProbeReport {
+  ok: boolean;
+  imsi?: string;
+  mcc?: string;
+  mnc?: string;
+  epdgHost?: string;
+  resolvedIps?: string[];
+  epdgIp?: string;
+  natDetected?: boolean;
+  dhGroup?: number;
+  encrKeyBits?: number;
+  eapMethod?: string;
+  imsIpv4?: string[];
+  imsIpv6?: string[];
+  pcscfIpv4?: string[];
+  pcscfIpv6?: string[];
+  dnsIpv4?: string[];
+  dnsIpv6?: string[];
+  logs: string[];
+  error?: string;
+}
+
+function VoWiFiProbeCard({ d }: { d: DeviceStatus }) {
+  const toast = useToast();
+  const [epdg, setEpdg] = useState("");
+  const [akaPrime, setAkaPrime] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<VoWiFiProbeReport | null>(null);
+  const connected = d.connected;
+
+  const runProbe = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post<VoWiFiProbeReport>(`/api/devices/${encodeURIComponent(d.id)}/vowifi/probe`, {
+        epdg: epdg.trim(),
+        akaPrime,
+      });
+      setReport(r);
+      if (r.ok) toast.ok("VoWiFi ePDG 建链成功");
+      else toast.error(r.error || "VoWiFi 探测失败");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader
+        icon={Wifi}
+        title="VoWiFi 连通性探测（Phase 1）"
+        subtitle="无需停掉容器，直接用当前 SIM 卡测试运营商 ePDG 建链与 IMS 参数获取"
+        action={
+          <Button variant="primary" size="sm" loading={busy} disabled={!connected} onClick={runProbe}>
+            开始探测
+          </Button>
+        }
+      />
+      <CardBody className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-center">
+          <Input
+            value={epdg}
+            onChange={(e) => setEpdg(e.target.value)}
+            disabled={busy || !connected}
+            placeholder="可选：自定义 ePDG 域名或 IP（留空则按 IMSI 自动推导）"
+            className="font-mono text-xs"
+            spellCheck={false}
+          />
+          <div className="flex items-center gap-2 rounded-xl bg-panel-2 px-3 py-2 ring-1 ring-line">
+            <span className="text-xs text-muted">使用 EAP-AKA&apos; (6&lt;IMSI&gt;)</span>
+            <Switch checked={akaPrime} onChange={setAkaPrime} label="使用 EAP-AKA'" disabled={busy || !connected} />
+          </div>
+        </div>
+
+        {report && (
+          <div className="space-y-3">
+            <Alert tone={report.ok ? "ok" : "bad"} title={report.ok ? "VoWiFi ePDG 建链成功" : "VoWiFi 探测未通过"}>
+              {report.ok
+                ? `已通过 ${report.eapMethod} 与 ${report.epdgHost} (${report.epdgIp}) 完成鉴权并获取 IMS 配置。`
+                : report.error || "请查看下方探测日志。"}
+            </Alert>
+            <div className="grid gap-2 rounded-2xl bg-panel-2 p-3 text-xs ring-1 ring-line sm:grid-cols-2">
+              <KV label="IMSI / MCC-MNC" value={report.imsi ? `${report.imsi} (${report.mcc}-${report.mnc})` : "—"} mono />
+              <KV label="ePDG 地址" value={report.epdgHost ? `${report.epdgHost}${report.epdgIp ? ` (${report.epdgIp})` : ""}` : "—"} mono />
+              <KV label="IMS IPv4" value={report.imsIpv4?.join(", ") || "—"} mono />
+              <KV label="IMS IPv6" value={report.imsIpv6?.join(", ") || "—"} mono />
+              <KV label="P-CSCF IPv4" value={report.pcscfIpv4?.join(", ") || "—"} mono />
+              <KV label="P-CSCF IPv6" value={report.pcscfIpv6?.join(", ") || "—"} mono />
+            </div>
+            {report.logs?.length > 0 && (
+              <div className="scroll-thin max-h-56 overflow-y-auto rounded-2xl bg-[#05080f] p-3 font-mono text-[11.5px] leading-relaxed text-slate-300 ring-1 ring-line">
+                {report.logs.map((line, i) => (
+                  <div key={i} className={line.includes("失败") || line.includes("FAILED") ? "text-rose-400" : line.includes("成功") ? "text-emerald-400" : ""}>
+                    {line}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </CardBody>
+    </Card>
   );
 }
 

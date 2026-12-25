@@ -687,6 +687,28 @@ func (s *Server) deviceConsole(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"lines": lines})
 }
 
+func (s *Server) deviceVoWiFiProbe(w http.ResponseWriter, r *http.Request) {
+	svc, found := s.device(w, r)
+	if !found {
+		return
+	}
+	var req struct {
+		EPDG     string `json:"epdg"`
+		AKAPrime bool   `json:"akaPrime"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !decode(w, r, &req) {
+			return
+		}
+	}
+	report, err := svc.ProbeVoWiFi(r.Context(), req.EPDG, req.AKAPrime)
+	if err != nil {
+		s.opError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
 type pinRequest struct {
 	PIN    string `json:"pin"`
 	OldPIN string `json:"oldPin"`
