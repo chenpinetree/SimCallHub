@@ -65,6 +65,8 @@ func (s *Service) canSend() error {
 		return errors.New("设备已停用，请先在设备页启用")
 	case s.VoWiFiRegistered():
 		return nil
+	case s.vowifiOnly():
+		return errors.New("VoWiFi 正在连接中（已开启自动飞行模式/仅 VoWiFi），暂不回落蜂窝网络")
 	case snap.Modem.SIM != modem.SIMReady || !snap.SMSReady:
 		return ErrNotReady
 	}
@@ -75,7 +77,9 @@ func (s *Service) deliver(msg store.Message) {
 	ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 	defer cancel()
 	var err error
+	via := "蜂窝"
 	if s.VoWiFiRegistered() {
+		via = "VoWiFi"
 		err = s.vowifi.SendSMS(ctx, msg.Sender, msg.Body)
 	} else {
 		err = s.Do(ctx, func(ctx context.Context, m *modem.Modem) error {
@@ -86,7 +90,9 @@ func (s *Service) deliver(msg store.Message) {
 	status, text := store.StatusSent, ""
 	if err != nil {
 		status, text = store.StatusFailed, err.Error()
-		s.note(ctx, "warn", "发送短信到 "+msg.Sender+" 失败："+text)
+		s.note(ctx, "warn", "发送短信（"+via+"）到 "+msg.Sender+" 失败："+text)
+	} else {
+		s.note(ctx, "info", "已发送短信（"+via+"）到 "+msg.Sender)
 	}
 	if err := s.store.SetOutgoingStatus(context.Background(), msg.ID, status, text); err != nil {
 		s.log.Error("record send result", "id", msg.ID, "error", err)

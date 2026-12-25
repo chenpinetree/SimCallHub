@@ -15,6 +15,7 @@ import (
 	"github.com/chenpinetree/SimCallHub/internal/agent/modem"
 	"github.com/chenpinetree/SimCallHub/internal/agent/store"
 	"github.com/chenpinetree/SimCallHub/internal/agent/transport"
+	"github.com/chenpinetree/SimCallHub/internal/agent/vowifi"
 )
 
 // TopicCalls is published when the call log changes.
@@ -104,6 +105,7 @@ type CallInfo struct {
 	Incoming   bool
 	State      modem.CallState
 	Number     string
+	Channel    string // "vowifi" or "cellular"
 	StartedAt  time.Time
 	AnsweredAt time.Time
 	RecordID   int64
@@ -189,8 +191,14 @@ func (s *Service) updateCalls(ctx context.Context, m *modem.Modem) error {
 		seen[c.ID] = true
 		t := cs.tracked[c.ID]
 		if t == nil {
-			t = &trackedCall{info: CallInfo{ID: c.ID, Incoming: c.Incoming, Number: c.Number, StartedAt: now}}
-			rec := store.CallRecord{DeviceID: s.DeviceID(), Number: c.Number, Direction: store.DirectionOut, Status: store.CallDialing, StartedAt: now}
+			ch := "cellular"
+			chLabel := "蜂窝"
+			if c.ID == vowifi.VoWiFiCallID {
+				ch = "vowifi"
+				chLabel = "VoWiFi"
+			}
+			t = &trackedCall{info: CallInfo{ID: c.ID, Incoming: c.Incoming, Number: c.Number, Channel: ch, StartedAt: now}}
+			rec := store.CallRecord{DeviceID: s.DeviceID(), Number: c.Number, Direction: store.DirectionOut, Status: store.CallDialing, StartedAt: now, Channel: ch}
 			if c.Incoming {
 				rec.Direction, rec.Status = store.DirectionIn, store.CallRinging
 			}
@@ -199,7 +207,7 @@ func (s *Service) updateCalls(ctx context.Context, m *modem.Modem) error {
 			}
 			cs.tracked[c.ID] = t
 			if c.Incoming {
-				s.note(ctx, "info", "来电："+displayNumber(c.Number))
+				s.note(ctx, "info", "来电（"+chLabel+"）："+displayNumber(c.Number))
 				s.scheduleAssistant(ctx, t)
 				if c.State != modem.CallActive {
 					t.ringStop = make(chan struct{})
@@ -207,7 +215,7 @@ func (s *Service) updateCalls(ctx context.Context, m *modem.Modem) error {
 					go s.repeatRinging(ctx, t.info.RecordID, t.ringStop)
 				}
 			} else {
-				s.note(ctx, "info", "拨出电话："+displayNumber(c.Number))
+				s.note(ctx, "info", "拨出电话（"+chLabel+"）："+displayNumber(c.Number))
 			}
 			s.hub.Publish(TopicCalls)
 		}
@@ -381,6 +389,8 @@ func (s *Service) canCall() error {
 		return ErrNotReady
 	case s.VoWiFiRegistered():
 		return nil
+	case s.vowifiOnly():
+		return errors.New("VoWiFi 正在连接中（已开启自动飞行模式/仅 VoWiFi），暂不回落蜂窝网络")
 	case !snap.Modem.Registered:
 		return errors.New("还没有注册到网络，暂时无法通话")
 	}

@@ -96,7 +96,8 @@ function Dialer({ initial, initialDevice }: { initial: string; initialDevice: st
   useEffect(() => setTo(initial), [initial]);
   const device = devices.find((d) => d.id === deviceId) ?? devices.find((d) => deviceHealth(d).tone === "ok") ?? devices[0];
   const inCall = devices.some((d) => d.calls.length > 0);
-  const ready = device && device.connected && device.modem.sim === "READY" && device.modem.registered && device.enabled;
+  const vowifiReady = device?.vowifi?.state === "registered";
+  const ready = device && device.connected && device.modem.sim === "READY" && (device.modem.registered || vowifiReady) && device.enabled;
 
   const dial = async () => {
     if (!device) return;
@@ -116,7 +117,15 @@ function Dialer({ initial, initialDevice }: { initial: string; initialDevice: st
 
   return (
     <Card>
-      <CardHeader icon={Phone} title="拨号" subtitle={device ? `用「${device.name}」${device.identity.number ? `（${device.identity.number}）` : ""}拨出` : "没有可用的设备"} />
+      <CardHeader
+        icon={Phone}
+        title="拨号"
+        subtitle={
+          device
+            ? `用「${device.name}」${device.identity.number ? `（${device.identity.number}）` : ""}${vowifiReady ? "通过 VoWiFi 拨出" : "拨出"}`
+            : "没有可用的设备"
+        }
+      />
       <CardBody className="space-y-4">
         {devices.length > 1 && (
           <Select value={device?.id ?? ""} onChange={(e) => setDeviceId(e.target.value)}>
@@ -144,7 +153,15 @@ function Dialer({ initial, initialDevice }: { initial: string; initialDevice: st
         {device && !ready && (
           <p className="flex items-center gap-2 text-xs text-warn">
             <Dot tone="warn" />
-            {!device.connected ? "设备未连接" : device.modem.sim !== "READY" ? "SIM 卡未就绪" : !device.enabled ? "设备已停用" : "还没有注册到网络"}
+            {!device.connected
+              ? "设备未连接"
+              : device.modem.sim !== "READY"
+                ? "SIM 卡未就绪"
+                : !device.enabled
+                  ? "设备已停用"
+                  : device.vowifi?.enabled
+                    ? "VoWiFi 正在连接中，暂不可拨号"
+                    : "还没有注册到网络"}
           </p>
         )}
         <p className="text-[11px] leading-relaxed text-subtle">第一次拨打时浏览器会询问麦克风权限。只能在 localhost 或 HTTPS 下使用麦克风，否则只能听不能说。通话按运营商标准资费计费。</p>
@@ -213,6 +230,11 @@ function CallLog({ filter, multi }: { filter: Filter; multi: boolean }) {
             <div className="min-w-0 flex-1">
               <p className={clsx("truncate text-sm font-medium tabular-nums", c.status === "missed" && "text-bad")}>
                 {c.name || c.number || "未知号码"}
+                {c.channel === "vowifi" && (
+                  <Badge tone="ok" className="ml-2 align-middle">
+                    VoWiFi
+                  </Badge>
+                )}
                 {c.handledBy === "assistant" && (
                   <Badge tone="info" icon={Bot} className="ml-2 align-middle">
                     AI 接听

@@ -7,7 +7,7 @@ import { useStatus } from "../lib/hooks";
 import { callAudio, useCallAudio } from "../lib/callAudio";
 import { startRingback, startRingtone, stopRingback, stopRingtone } from "../lib/ringtone";
 import { knownDevices } from "../lib/devices";
-import { Button, IconButton, PeerAvatar, useToast } from "./ui";
+import { Badge, Button, IconButton, PeerAvatar, useToast } from "./ui";
 import { Popover } from "./Popover";
 
 const stateLabel: Record<LiveCall["state"], string> = {
@@ -154,7 +154,10 @@ function IncomingCall({ d, c }: { d: DeviceStatus; c: LiveCall }) {
             {c.avatar ? <PeerAvatar src={c.avatar} size="xl" className="relative" /> : <PhoneIncoming className="relative size-7" />}
           </div>
           <div className="min-w-0">
-            <p className="text-xs text-muted">来电 · {d.name}</p>
+            <p className="flex items-center gap-1.5 text-xs text-muted">
+              <span>来电 · {d.name}</span>
+              {c.channel === "vowifi" && <Badge tone="ok">VoWiFi</Badge>}
+            </p>
             <p className="truncate text-xl font-semibold tracking-tight tabular-nums">{c.name || c.number || "未知号码"}</p>
             {c.name && <p className="truncate text-sm text-muted tabular-nums">{c.number}</p>}
           </div>
@@ -286,8 +289,11 @@ function CallBar({ d, c, onHangupClick }: { d: DeviceStatus; c: LiveCall; onHang
           {ai ? <Bot className="size-5" /> : c.state === "active" ? <Volume2 className="size-5" /> : <Loader2 className="size-5 animate-spin" />}
         </div>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold tabular-nums">
-            {c.name || c.number || "未知号码"} <span className="font-normal text-muted">· {d.name}</span>
+          <p className="flex items-center gap-1.5 truncate text-sm font-semibold tabular-nums">
+            <span className="truncate">
+              {c.name || c.number || "未知号码"} <span className="font-normal text-muted">· {d.name}</span>
+            </span>
+            {c.channel === "vowifi" && <Badge tone="ok" className="shrink-0">VoWiFi</Badge>}
           </p>
           <p className="truncate text-xs text-muted">
             {ai && <span className="font-medium text-accent">{assistantPhase[ai.phase] || "AI 接听中"} · </span>}

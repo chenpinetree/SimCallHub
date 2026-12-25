@@ -113,7 +113,8 @@ CREATE TABLE IF NOT EXISTS calls (
 	transcript  TEXT    NOT NULL DEFAULT '',
 	summary     TEXT    NOT NULL DEFAULT '',
 	recording   TEXT    NOT NULL DEFAULT '',
-	callback_done INTEGER NOT NULL DEFAULT 0
+	callback_done INTEGER NOT NULL DEFAULT 0,
+	channel     TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS calls_started ON calls(started_at DESC);
 
@@ -257,6 +258,7 @@ var addedColumns = []struct{ table, column, definition string }{
 	{"calls", "summary", "TEXT NOT NULL DEFAULT ''"},
 	{"calls", "recording", "TEXT NOT NULL DEFAULT ''"},
 	{"calls", "callback_done", "INTEGER NOT NULL DEFAULT 0"},
+	{"calls", "channel", "TEXT NOT NULL DEFAULT ''"},
 	{"contacts", "avatar", "BLOB"},
 	{"users", "role", "TEXT NOT NULL DEFAULT 'admin'"},
 	{"users", "disabled", "INTEGER NOT NULL DEFAULT 0"},

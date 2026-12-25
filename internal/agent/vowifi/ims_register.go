@@ -319,12 +319,13 @@ func buildIMSRegister(localIP net.IP, portC, portS uint16, imsID IMSIdentity, ca
 	fmt.Fprintf(&b, "To: <%s>\r\n", imsID.IMPU)
 	fmt.Fprintf(&b, "Call-ID: %s\r\n", callID)
 	fmt.Fprintf(&b, "CSeq: %d REGISTER\r\n", cseq)
-	fmt.Fprintf(&b, "Contact: <sip:%s@%s:%d>;expires=3600\r\n", user, host, contactPort)
+	fmt.Fprintf(&b, "Contact: <sip:%s@%s:%d>;audio;+g.3gpp.icsi-ref=\"urn%%3Aurn-7%%3A3gpp-service.ims.icsi.mmtel\";+g.3gpp.smsip\r\n", user, host, contactPort)
+	fmt.Fprintf(&b, "Allow: INVITE,ACK,CANCEL,BYE,PRACK,UPDATE,MESSAGE,NOTIFY,OPTIONS\r\n")
 	fmt.Fprintf(&b, "Expires: 3600\r\n")
 	fmt.Fprintf(&b, "Authorization: %s\r\n", authHeader)
 	fmt.Fprintf(&b, "Require: sec-agree\r\n")
 	fmt.Fprintf(&b, "Proxy-Require: sec-agree\r\n")
-	fmt.Fprintf(&b, "Supported: path, gruu, sec-agree\r\n")
+	fmt.Fprintf(&b, "Supported: path,sec-agree\r\n")
 	if secClient != "" {
 		fmt.Fprintf(&b, "Security-Client: %s\r\n", secClient)
 	}

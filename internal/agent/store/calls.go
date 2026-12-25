@@ -38,6 +38,8 @@ type CallRecord struct {
 	Summary    string
 	// Recording is the WAV file's path below the recordings directory.
 	Recording string
+	// Channel records the transport used: "vowifi", "cellular", or "" (legacy).
+	Channel string
 }
 
 // ListCalls kinds: every call when empty.
@@ -49,12 +51,12 @@ const (
 // HandledByAssistant marks calls the AI assistant answered.
 const HandledByAssistant = "assistant"
 
-const callColumns = `id, device_id, peer, number, direction, status, started_at, answered_at, ended_at, seen, handled_by, transcript, summary, recording`
+const callColumns = `id, device_id, peer, number, direction, status, started_at, answered_at, ended_at, seen, handled_by, transcript, summary, recording, channel`
 
 func scanCall(row scanner) (CallRecord, error) {
 	var c CallRecord
 	var started, answered, ended int64
-	err := row.Scan(&c.ID, &c.DeviceID, &c.Peer, &c.Number, &c.Direction, &c.Status, &started, &answered, &ended, &c.Seen, &c.HandledBy, &c.Transcript, &c.Summary, &c.Recording)
+	err := row.Scan(&c.ID, &c.DeviceID, &c.Peer, &c.Number, &c.Direction, &c.Status, &started, &answered, &ended, &c.Seen, &c.HandledBy, &c.Transcript, &c.Summary, &c.Recording, &c.Channel)
 	c.StartedAt = time.Unix(started, 0)
 	if answered != 0 {
 		c.AnsweredAt = time.Unix(answered, 0)
@@ -69,8 +71,8 @@ func scanCall(row scanner) (CallRecord, error) {
 func (s *Store) StartCall(ctx context.Context, c CallRecord) (CallRecord, error) {
 	c.Peer = NormalizePeer(c.Number)
 	c.Seen = true
-	result, err := s.db.ExecContext(ctx, `INSERT INTO calls (device_id, peer, number, direction, status, started_at, seen) VALUES (?, ?, ?, ?, ?, ?, 1)`,
-		c.DeviceID, c.Peer, c.Number, c.Direction, c.Status, c.StartedAt.Unix())
+	result, err := s.db.ExecContext(ctx, `INSERT INTO calls (device_id, peer, number, direction, status, started_at, seen, channel) VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
+		c.DeviceID, c.Peer, c.Number, c.Direction, c.Status, c.StartedAt.Unix(), c.Channel)
 	if err != nil {
 		return c, err
 	}

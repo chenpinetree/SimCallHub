@@ -193,6 +193,8 @@ func (c *Client) event(level, text string) {
 	}
 }
 
+var errPlannedRefresh = errors.New("到达 IMS 续期周期，刷新注册")
+
 // runLoop connects, stays registered, refreshes, and reconnects with exponential backoff on failure.
 func (c *Client) runLoop(ctx context.Context, cfg Config) {
 	backoff := 10 * time.Second
@@ -204,6 +206,11 @@ func (c *Client) runLoop(ctx context.Context, cfg Config) {
 		err := c.runOnce(ctx, cfg)
 		if ctx.Err() != nil {
 			return
+		}
+		if errors.Is(err, errPlannedRefresh) {
+			// Seamless periodic refresh: reconnect immediately without backoff gap or warning.
+			backoff = 10 * time.Second
+			continue
 		}
 		errMsg := "连接断开"
 		if err != nil {
@@ -388,8 +395,8 @@ func (c *Client) runOnce(ctx context.Context, cfg Config) error {
 			// RFC 3948 NAT-T keepalive: single 0xFF byte to UDP 4500.
 			_, _ = sa.Conn.WriteToUDP([]byte{0xFF}, sa.RemoteAddr)
 		case <-refreshTimer.C:
-			// Re-run session refresh cleanly by returning so runLoop re-establishes fresh SA/REGISTER.
-			return errors.New("到达 IMS 续期周期，刷新注册")
+			// Re-run session refresh cleanly without backoff gap.
+			return errPlannedRefresh
 		case dg := <-tun.udpIn:
 			c.handleInboundSIP(ctx, dg.payload)
 		}
@@ -580,7 +587,7 @@ func (c *Client) handleInboundSIP(ctx context.Context, raw []byte) {
 	}
 
 	switch pkt.method {
-	case "INVITE", "BYE", "CANCEL", "ACK":
+	case "INVITE", "BYE", "CANCEL", "ACK", "PRACK", "UPDATE":
 		c.handleInboundCallSIP(tun, inner, pcscfIP, pcscfPortS, portC, portS, pkt)
 
 	case "OPTIONS", "NOTIFY":

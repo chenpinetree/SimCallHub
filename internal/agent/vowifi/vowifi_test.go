@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"net"
+	"strings"
 	"testing"
 )
 
@@ -349,5 +350,32 @@ func TestSDPAndG711RTP(t *testing.T) {
 
 	if caller := extractCallerNumber(`<tel:+12065550199>`, `"Alice" <sip:+12065550199@msg.pc.t-mobile.com>;tag=abc`); caller != "+12065550199" {
 		t.Fatalf("extractCallerNumber = %q", caller)
+	}
+}
+
+func TestIMSRegisterCapabilityTagsAndSize(t *testing.T) {
+	ip6 := net.ParseIP("2607:fc20:8af8:8bc6:ac39:899b:6650:7b62")
+	imsID := IMSIdentity{
+		IMPI:   "310240353454717@msg.pc.t-mobile.com",
+		IMPU:   "sip:310240353454717@msg.pc.t-mobile.com",
+		Domain: "msg.pc.t-mobile.com",
+		Source: "isim",
+	}
+	secClient := buildSecurityClientHeader(1001, 1002, 37321, 37322)
+	secVerify := "ipsec-3gpp;q=0.5;alg=hmac-sha-1-96;prot=esp;mod=trans;ealg=aes-cbc;spi-c=4121253108;spi-s=4121253109;port-c=65528;port-s=65529"
+	auth := `Digest username="310240353454717@msg.pc.t-mobile.com", realm="msg.pc.t-mobile.com", nonce="QUFBQUFBQUFBQUFBQUFBQUJCQkJCQkJCQkJCQkJCQkI=", uri="sip:msg.pc.t-mobile.com", response="0123456789abcdef0123456789abcdef", algorithm=AKAv1-MD5`
+	reg := buildIMSRegister(ip6, 37321, 37322, imsID, "aabbccdd11223344", "11223344", 2, auth, secClient, secVerify)
+	for _, want := range []string{
+		`;audio;+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel";+g.3gpp.smsip`,
+		`Allow: INVITE,ACK,CANCEL,BYE,PRACK,UPDATE,MESSAGE,NOTIFY,OPTIONS`,
+		`Require: sec-agree`,
+	} {
+		if !strings.Contains(reg, want) {
+			t.Fatalf("REGISTER missing %q:\n%s", want, reg)
+		}
+	}
+	// Keep REGISTER #2 well under 1300B so outer ESP + IPv4 stays under 1492B PPPoE MTU.
+	if len(reg) >= 1300 {
+		t.Fatalf("REGISTER #2 payload too large: %dB", len(reg))
 	}
 }

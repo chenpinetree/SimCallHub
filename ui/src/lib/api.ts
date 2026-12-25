@@ -232,6 +232,7 @@ export interface LiveCall extends Named {
   incoming: boolean;
   state: "active" | "held" | "dialing" | "alerting" | "incoming" | "waiting";
   number: string;
+  channel?: "vowifi" | "cellular" | "";
   startedAt: string;
   answeredAt: string | null;
   recordId: number;
@@ -244,6 +245,7 @@ export interface CallRecord extends Named {
   number: string;
   direction: "in" | "out";
   status: "ringing" | "dialing" | "active" | "completed" | "missed" | "rejected" | "canceled";
+  channel?: "vowifi" | "cellular" | "";
   startedAt: string;
   answeredAt: string | null;
   endedAt: string | null;

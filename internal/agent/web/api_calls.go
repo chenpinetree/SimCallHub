@@ -27,6 +27,7 @@ type callJSON struct {
 	Incoming   bool       `json:"incoming"`
 	State      string     `json:"state"` // active, held, dialing, alerting, incoming, waiting
 	Number     string     `json:"number"`
+	Channel    string     `json:"channel,omitempty"` // "vowifi" or "cellular"
 	StartedAt  time.Time  `json:"startedAt"`
 	AnsweredAt *time.Time `json:"answeredAt"`
 	RecordID   int64      `json:"recordId"`
@@ -51,7 +52,7 @@ type audioJSON struct {
 func (s *Server) toCallsJSON(snap service.Snapshot) ([]callJSON, audioJSON) {
 	calls := make([]callJSON, 0, len(snap.Calls))
 	for _, c := range snap.Calls {
-		calls = append(calls, callJSON{c.ID, c.Incoming, callStates[c.State], c.Number, c.StartedAt, timePtr(c.AnsweredAt), c.RecordID, s.caller(c.Number)})
+		calls = append(calls, callJSON{c.ID, c.Incoming, callStates[c.State], c.Number, c.Channel, c.StartedAt, timePtr(c.AnsweredAt), c.RecordID, s.caller(c.Number)})
 	}
 	a := snap.Audio
 	return calls, audioJSON{a.Active, a.Listeners, a.Error, a.RxPerSecond, a.MaxGapMs, a.MicFrames, a.FillFrames}
@@ -64,6 +65,7 @@ type callRecordJSON struct {
 	Number     string     `json:"number"`
 	Direction  string     `json:"direction"`
 	Status     string     `json:"status"`
+	Channel    string     `json:"channel,omitempty"`
 	StartedAt  time.Time  `json:"startedAt"`
 	AnsweredAt *time.Time `json:"answeredAt"`
 	EndedAt    *time.Time `json:"endedAt"`
@@ -81,7 +83,7 @@ type callRecordJSON struct {
 
 func (s *Server) toCallRecordJSON(c store.CallRecord) callRecordJSON {
 	out := callRecordJSON{
-		ID: c.ID, DeviceID: c.DeviceID, Peer: c.Peer, Number: c.Number, Direction: c.Direction, Status: c.Status,
+		ID: c.ID, DeviceID: c.DeviceID, Peer: c.Peer, Number: c.Number, Direction: c.Direction, Status: c.Status, Channel: c.Channel,
 		StartedAt: c.StartedAt, AnsweredAt: timePtr(c.AnsweredAt), EndedAt: timePtr(c.EndedAt), Seen: c.Seen,
 		HandledBy: c.HandledBy, HasRecording: c.Recording != "", Summary: rawJSON(c.Summary), Transcript: rawJSON(c.Transcript),
 		caller: s.caller(c.Peer),

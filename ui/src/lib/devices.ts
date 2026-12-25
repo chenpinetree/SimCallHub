@@ -9,6 +9,7 @@ export function deviceHealth(d: DeviceStatus): { tone: Tone; label: string } {
   if (d.modem.sim === "SIM PIN") return { tone: "warn", label: "需要 PIN" };
   if (d.modem.sim === "SIM PUK") return { tone: "bad", label: "SIM 已锁" };
   if (d.modem.sim === "NOT INSERTED") return { tone: "bad", label: "未插卡" };
+  if (d.vowifi?.state === "registered" && (d.modem.functionality === 4 || !d.modem.registered)) return { tone: "ok", label: "VoWiFi 在线" };
   if (d.modem.functionality === 4) return { tone: "warn", label: "飞行模式" };
   if (d.health.level === "bad") return { tone: "bad", label: d.health.suspended ? "需要人工处理" : d.health.pingFailures >= 2 ? "疑似卡死" : "自检未通过" };
   if (!d.smsReady) return { tone: "warn", label: "准备中" };
@@ -31,6 +32,7 @@ export function sendState(d: DeviceStatus | undefined): { ok: boolean; reason: s
   if (!d) return { ok: false, reason: "设备不存在" };
   if (!d.online || !d.connected) return { ok: false, reason: "设备未连接" };
   if (!d.enabled) return { ok: false, reason: "设备已停用" };
+  if (d.vowifi?.state === "registered") return { ok: true, reason: "" };
   if (d.modem.sim !== "READY" || !d.smsReady) return { ok: false, reason: "SIM 卡未就绪" };
   return { ok: true, reason: "" };
 }

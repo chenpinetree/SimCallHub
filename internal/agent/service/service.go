@@ -223,6 +223,16 @@ func (s *Service) VoWiFiRegistered() bool {
 	return s.vowifi != nil && s.vowifi.IsRegistered()
 }
 
+// vowifiOnly reports whether the device is configured to strictly use VoWiFi
+// (VoWiFi enabled + autoAirplane) so outbound calls/SMS never fall back to roaming cellular.
+func (s *Service) vowifiOnly() bool {
+	if s.opts.VoWiFiConfig == nil {
+		return false
+	}
+	cfg, err := s.opts.VoWiFiConfig(context.Background(), s.DeviceID())
+	return err == nil && cfg.Enabled && cfg.AutoAirplane
+}
+
 // ApplyVoWiFiConfig starts, restarts, or stops this device's always-on VoWiFi client.
 func (s *Service) ApplyVoWiFiConfig(cfg vowifi.Config) {
 	if s.vowifi == nil {
@@ -283,6 +293,7 @@ func (s *Service) saveVoWiFiSMS(ctx context.Context, hexPDU string) error {
 		return err
 	}
 	if len(created) > 0 {
+		s.note(ctx, "info", "收到短信（VoWiFi）："+seg.Sender)
 		s.hub.Publish(TopicMessages)
 		if s.opts.OnMessages != nil {
 			s.opts.OnMessages(created)
