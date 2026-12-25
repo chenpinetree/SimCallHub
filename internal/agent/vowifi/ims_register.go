@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -51,6 +52,13 @@ func ProbeIMSRegister(ctx context.Context, tun *ESPTunnel, imsID IMSIdentity, si
 	fromTag := randomHex(6)
 	cseq := 1
 
+	// Allocate client SPIs and ports for 3GPP TS 33.203 sec-agree (ipsec-3gpp).
+	spiC := randomSPI()
+	spiS := randomSPI()
+	portC := tun.LocalPort()
+	portS := portC + 1
+	secClient := buildSecurityClientHeader(spiC, spiS, portC, portS)
+
 	res := &IMSRegisterResult{
 		PCSCF:          net.JoinHostPort(pcscfIP.String(), strconv.Itoa(pcscfPort)),
 		IMPI:           imsID.IMPI,
@@ -59,11 +67,11 @@ func ProbeIMSRegister(ctx context.Context, tun *ESPTunnel, imsID IMSIdentity, si
 		IdentitySource: imsID.Source,
 	}
 
-	// Step 1: Initial unprotected REGISTER.
+	// Step 1: Initial unprotected REGISTER with 3GPP sec-agree headers.
 	authInit := fmt.Sprintf(`Digest username="%s", realm="%s", nonce="", uri="sip:%s", response=""`,
 		imsID.IMPI, imsID.Domain, imsID.Domain)
-	reg1 := buildIMSRegister(tun.LocalIP(), tun.LocalPort(), imsID, callID, fromTag, cseq, authInit)
-	logf("-> SIP REGISTER #%d to %s (IMPI=%s)", cseq, res.PCSCF, imsID.IMPI)
+	reg1 := buildIMSRegister(tun.LocalIP(), portC, portS, imsID, callID, fromTag, cseq, authInit, secClient, "")
+	logf("-> SIP REGISTER #%d to %s (IMPI=%s, sec-agree port-c=%d port-s=%d)", cseq, res.PCSCF, imsID.IMPI, portC, portS)
 
 	rawResp, err := tun.SendRecvUDP(ctx, pcscfIP, pcscfPort, []byte(reg1))
 	if err != nil {
@@ -75,9 +83,13 @@ func ProbeIMSRegister(ctx context.Context, tun *ESPTunnel, imsID IMSIdentity, si
 	}
 	res.StatusCode = resp.statusCode
 	res.StatusText = resp.statusText
-	if secSrv := resp.firstHeader("Security-Server"); secSrv != "" {
-		res.SecurityServer = secSrv
-		logf("<- Security-Server: %s", secSrv)
+	if reqHdr := resp.firstHeader("Require"); reqHdr != "" {
+		logf("<- Require: %s", reqHdr)
+	}
+	secServerRaw := strings.Join(resp.allHeaders("Security-Server"), ", ")
+	if secServerRaw != "" {
+		res.SecurityServer = secServerRaw
+		logf("<- Security-Server: %s", secServerRaw)
 	}
 	logf("<- SIP %d %s", resp.statusCode, resp.statusText)
 
@@ -137,11 +149,40 @@ func ProbeIMSRegister(ctx context.Context, tun *ESPTunnel, imsID IMSIdentity, si
 				parts = append(parts, fmt.Sprintf(`opaque="%s"`, op))
 			}
 			authHdr = "Digest " + strings.Join(parts, ", ")
+		}
+
+		// If Security-Server negotiated ipsec-3gpp and we have IK/CK, install inner transport-mode ESP!
+		var useInnerSA *IPsec3GPPSA
+		var dstPort uint16 = pcscfPort
+		if !authRes.SyncFailure && secServerRaw != "" {
+			if srv := parseSecurityServer(secServerRaw); srv != nil {
+				useInnerSA = &IPsec3GPPSA{
+					ClientSPIC: spiC,
+					ClientSPIS: spiS,
+					ServerSPIC: srv.spiC,
+					ServerSPIS: srv.spiS,
+					PortC:      portC,
+					PortS:      portS,
+					Alg:        srv.alg,
+					EAlg:       srv.ealg,
+					IK:         authRes.IK,
+					CK:         authRes.CK,
+				}
+				dstPort = srv.portS
+				tun.SetInnerIPsec3GPP(useInnerSA)
+				logf("-> SIP REGISTER #%d via ipsec-3gpp (port %d -> %d, alg=%s ealg=%s spi-s=%d)",
+					cseq, portC, dstPort, srv.alg, srv.ealg, srv.spiS)
+			}
+		} else if !authRes.SyncFailure {
 			logf("-> SIP REGISTER #%d (AKAv1-MD5 authenticated)", cseq)
 		}
 
-		regNext := buildIMSRegister(tun.LocalIP(), tun.LocalPort(), imsID, callID, fromTag, cseq, authHdr)
-		rawResp, err = tun.SendRecvUDP(ctx, pcscfIP, pcscfPort, []byte(regNext))
+		regNext := buildIMSRegister(tun.LocalIP(), portC, portS, imsID, callID, fromTag, cseq, authHdr, secClient, secServerRaw)
+		if useInnerSA != nil {
+			rawResp, err = tun.SendRecvIPsec3GPPUDP(ctx, pcscfIP, dstPort, portC, []byte(regNext))
+		} else {
+			rawResp, err = tun.SendRecvUDP(ctx, pcscfIP, dstPort, []byte(regNext))
+		}
 		if err != nil {
 			return res, fmt.Errorf("SIP REGISTER #%d failed: %w", cseq, err)
 		}
@@ -151,6 +192,10 @@ func ProbeIMSRegister(ctx context.Context, tun *ESPTunnel, imsID IMSIdentity, si
 		}
 		res.StatusCode = resp.statusCode
 		res.StatusText = resp.statusText
+		if nextSec := strings.Join(resp.allHeaders("Security-Server"), ", "); nextSec != "" {
+			secServerRaw = nextSec
+			res.SecurityServer = nextSec
+		}
 		logf("<- SIP %d %s", resp.statusCode, resp.statusText)
 	}
 
@@ -174,23 +219,117 @@ func formatSIPHost(ip net.IP) string {
 	return ip.String()
 }
 
-func buildIMSRegister(localIP net.IP, localPort uint16, imsID IMSIdentity, callID, fromTag string, cseq int, authHeader string) string {
+func buildSecurityClientHeader(spiC, spiS uint32, portC, portS uint16) string {
+	return strings.Join([]string{
+		fmt.Sprintf("ipsec-3gpp;prot=esp;mod=trans;spi-c=%d;spi-s=%d;port-c=%d;port-s=%d;alg=hmac-sha-1-96;ealg=null", spiC, spiS, portC, portS),
+		fmt.Sprintf("ipsec-3gpp;prot=esp;mod=trans;spi-c=%d;spi-s=%d;port-c=%d;port-s=%d;alg=hmac-sha-1-96;ealg=aes-cbc", spiC, spiS, portC, portS),
+		fmt.Sprintf("ipsec-3gpp;prot=esp;mod=trans;spi-c=%d;spi-s=%d;port-c=%d;port-s=%d;alg=hmac-md5-96;ealg=null", spiC, spiS, portC, portS),
+	}, ", ")
+}
+
+type secServerParams struct {
+	spiC  uint32
+	spiS  uint32
+	portC uint16
+	portS uint16
+	alg   string
+	ealg  string
+}
+
+func parseSecurityServer(raw string) *secServerParams {
+	// Pick the first ipsec-3gpp mechanism whose alg/ealg we support (prefer ealg=null or aes-cbc).
+	var best *secServerParams
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if !strings.HasPrefix(strings.ToLower(entry), "ipsec-3gpp") {
+			continue
+		}
+		p := &secServerParams{alg: "hmac-sha-1-96", ealg: "null"}
+		for _, tok := range strings.Split(entry, ";")[1:] {
+			k, v, ok := strings.Cut(strings.TrimSpace(tok), "=")
+			if !ok {
+				continue
+			}
+			k = strings.ToLower(strings.TrimSpace(k))
+			v = strings.Trim(strings.TrimSpace(v), `"`)
+			switch k {
+			case "spi-c":
+				if n, err := strconv.ParseUint(v, 10, 32); err == nil {
+					p.spiC = uint32(n)
+				}
+			case "spi-s":
+				if n, err := strconv.ParseUint(v, 10, 32); err == nil {
+					p.spiS = uint32(n)
+				}
+			case "port-c":
+				if n, err := strconv.ParseUint(v, 10, 16); err == nil {
+					p.portC = uint16(n)
+				}
+			case "port-s":
+				if n, err := strconv.ParseUint(v, 10, 16); err == nil {
+					p.portS = uint16(n)
+				}
+			case "alg":
+				p.alg = strings.ToLower(v)
+			case "ealg":
+				p.ealg = strings.ToLower(v)
+			}
+		}
+		if p.spiS == 0 || p.portS == 0 {
+			continue
+		}
+		if p.alg != "hmac-sha-1-96" && p.alg != "hmac-md5-96" {
+			continue
+		}
+		if p.ealg != "null" && p.ealg != "aes-cbc" {
+			continue
+		}
+		if best == nil || p.ealg == "null" {
+			best = p
+		}
+	}
+	return best
+}
+
+func randomSPI() uint32 {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	v := binary.BigEndian.Uint32(b[:])
+	if v < 256 {
+		v += 256
+	}
+	return v
+}
+
+func buildIMSRegister(localIP net.IP, portC, portS uint16, imsID IMSIdentity, callID, fromTag string, cseq int, authHeader, secClient, secVerify string) string {
 	host := formatSIPHost(localIP)
 	branch := "z9hG4bK" + randomHex(8)
 	user := strings.SplitN(imsID.IMPI, "@", 2)[0]
+	contactPort := portC
+	if secVerify != "" {
+		contactPort = portS
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "REGISTER sip:%s SIP/2.0\r\n", imsID.Domain)
-	fmt.Fprintf(&b, "Via: SIP/2.0/UDP %s:%d;branch=%s;rport\r\n", host, localPort, branch)
+	fmt.Fprintf(&b, "Via: SIP/2.0/UDP %s:%d;branch=%s;rport\r\n", host, contactPort, branch)
 	fmt.Fprintf(&b, "Max-Forwards: 70\r\n")
 	fmt.Fprintf(&b, "From: <%s>;tag=%s\r\n", imsID.IMPU, fromTag)
 	fmt.Fprintf(&b, "To: <%s>\r\n", imsID.IMPU)
 	fmt.Fprintf(&b, "Call-ID: %s\r\n", callID)
 	fmt.Fprintf(&b, "CSeq: %d REGISTER\r\n", cseq)
-	fmt.Fprintf(&b, "Contact: <sip:%s@%s:%d>;expires=3600\r\n", user, host, localPort)
+	fmt.Fprintf(&b, "Contact: <sip:%s@%s:%d>;expires=3600\r\n", user, host, contactPort)
 	fmt.Fprintf(&b, "Expires: 3600\r\n")
 	fmt.Fprintf(&b, "Authorization: %s\r\n", authHeader)
+	fmt.Fprintf(&b, "Require: sec-agree\r\n")
+	fmt.Fprintf(&b, "Proxy-Require: sec-agree\r\n")
+	fmt.Fprintf(&b, "Supported: path, gruu, sec-agree\r\n")
+	if secClient != "" {
+		fmt.Fprintf(&b, "Security-Client: %s\r\n", secClient)
+	}
+	if secVerify != "" {
+		fmt.Fprintf(&b, "Security-Verify: %s\r\n", secVerify)
+	}
 	fmt.Fprintf(&b, "P-Access-Network-Info: IEEE-802.11;i-wlan-node-id=000000000000\r\n")
-	fmt.Fprintf(&b, "Supported: path, gruu\r\n")
 	fmt.Fprintf(&b, "User-Agent: SimCallHub-IMS/1.0\r\n")
 	fmt.Fprintf(&b, "Content-Length: 0\r\n\r\n")
 	return b.String()

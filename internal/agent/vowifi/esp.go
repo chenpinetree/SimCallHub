@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
+	"crypto/md5"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"hash"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,7 +25,23 @@ const (
 	ipProtoTCP  = 6
 	ipProtoUDP  = 17
 	ipProtoIPv6 = 41
+	ipProtoESP  = 50
 )
+
+// IPsec3GPPSA holds the inner transport-mode ESP parameters negotiated via SIP sec-agree (3GPP TS 33.203).
+type IPsec3GPPSA struct {
+	ClientSPIC uint32
+	ClientSPIS uint32
+	ServerSPIC uint32
+	ServerSPIS uint32
+	PortC      uint16
+	PortS      uint16
+	Alg        string // "hmac-sha-1-96" or "hmac-md5-96"
+	EAlg       string // "null" or "aes-cbc"
+	IK         []byte
+	CK         []byte
+	seqOut     atomic.Uint32
+}
 
 // ESPTunnel provides a pure-Go user-space RFC 4303 ESP tunnel with built-in IPv6/IPv4 UDP framing,
 // requiring zero host kernel XFRM/TUN/IPv6 support.
@@ -36,6 +54,7 @@ type ESPTunnel struct {
 
 	mu     sync.Mutex
 	closed bool
+	inner  *IPsec3GPPSA
 	udpIn  chan udpDatagram
 	done   chan struct{}
 }
@@ -142,6 +161,58 @@ func (t *ESPTunnel) SendRecvUDP(ctx context.Context, dstIP net.IP, dstPort uint1
 	return nil, fmt.Errorf("timed out waiting for UDP reply from %s:%d over ESP tunnel", dstIP, dstPort)
 }
 
+// SetInnerIPsec3GPP installs an inner transport-mode ipsec-3gpp SA for protected IMS SIP traffic.
+func (t *ESPTunnel) SetInnerIPsec3GPP(sa *IPsec3GPPSA) {
+	t.mu.Lock()
+	t.inner = sa
+	t.mu.Unlock()
+}
+
+// SendRecvIPsec3GPPUDP sends a UDP datagram wrapped in inner transport-mode ESP (ipsec-3gpp)
+// inside the outer ePDG ESP tunnel and waits for the reply on portC or portS.
+func (t *ESPTunnel) SendRecvIPsec3GPPUDP(ctx context.Context, dstIP net.IP, dstPort uint16, srcPort uint16, payload []byte) ([]byte, error) {
+	t.mu.Lock()
+	inner := t.inner
+	t.mu.Unlock()
+	if inner == nil {
+		return nil, errors.New("no inner ipsec-3gpp SA installed")
+	}
+	for retry := 0; retry < 3; retry++ {
+		ipPkt, nextHdr, err := buildTransportESPIPPacket(t.localIP, srcPort, dstIP, dstPort, inner, inner.seqOut.Add(1), payload)
+		if err != nil {
+			return nil, err
+		}
+		outerSeq := t.seqOut.Add(1)
+		espPkt, err := EncryptESP(t.sa.ESPConfig, outerSeq, nextHdr, ipPkt)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := t.sa.Conn.WriteToUDP(espPkt, t.sa.RemoteAddr); err != nil {
+			return nil, err
+		}
+		timer := time.NewTimer(3 * time.Second)
+		for {
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-t.done:
+				timer.Stop()
+				return nil, errors.New("ESP tunnel closed")
+			case <-timer.C:
+				goto nextRetry
+			case dg := <-t.udpIn:
+				if (dg.dstPort == srcPort || dg.dstPort == inner.PortC || dg.dstPort == inner.PortS) && len(dg.payload) > 0 {
+					timer.Stop()
+					return dg.payload, nil
+				}
+			}
+		}
+	nextRetry:
+	}
+	return nil, fmt.Errorf("timed out waiting for ipsec-3gpp UDP reply from %s:%d", dstIP, dstPort)
+}
+
 func (t *ESPTunnel) readLoop() {
 	buf := make([]byte, 65535)
 	for {
@@ -172,7 +243,10 @@ func (t *ESPTunnel) readLoop() {
 			t.logf("ESP decrypt skipped: %v", err)
 			continue
 		}
-		dg, ok := parseUDPIPPacket(nextHdr, innerIP)
+		t.mu.Lock()
+		innerSA := t.inner
+		t.mu.Unlock()
+		dg, ok := parseUDPIPPacketWithInner(nextHdr, innerIP, innerSA)
 		if !ok {
 			continue
 		}
@@ -329,22 +403,38 @@ func buildUDPIPPacket(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPort uint16
 }
 
 func parseUDPIPPacket(nextHdr byte, ip []byte) (udpDatagram, bool) {
+	return parseUDPIPPacketWithInner(nextHdr, ip, nil)
+}
+
+func parseUDPIPPacketWithInner(nextHdr byte, ip []byte, inner *IPsec3GPPSA) (udpDatagram, bool) {
 	switch nextHdr {
 	case ipProtoIPv6:
-		if len(ip) < 48 || (ip[0]>>4) != 6 || ip[6] != ipProtoUDP {
+		if len(ip) < 48 || (ip[0]>>4) != 6 {
 			return udpDatagram{}, false
 		}
 		srcIP := net.IP(append([]byte(nil), ip[8:24]...))
-		udp := ip[40:]
-		srcPort := binary.BigEndian.Uint16(udp[0:2])
-		dstPort := binary.BigEndian.Uint16(udp[2:4])
-		uLen := int(binary.BigEndian.Uint16(udp[4:6]))
-		if uLen < 8 || uLen > len(udp) {
+		proto := ip[6]
+		body := ip[40:]
+		if proto == ipProtoESP && inner != nil {
+			decProto, decBody, err := decryptTransportESP(inner, body)
+			if err != nil || decProto != ipProtoUDP {
+				return udpDatagram{}, false
+			}
+			proto = decProto
+			body = decBody
+		}
+		if proto != ipProtoUDP || len(body) < 8 {
 			return udpDatagram{}, false
 		}
-		return udpDatagram{srcIP: srcIP, srcPort: srcPort, dstPort: dstPort, payload: append([]byte(nil), udp[8:uLen]...)}, true
+		srcPort := binary.BigEndian.Uint16(body[0:2])
+		dstPort := binary.BigEndian.Uint16(body[2:4])
+		uLen := int(binary.BigEndian.Uint16(body[4:6]))
+		if uLen < 8 || uLen > len(body) {
+			return udpDatagram{}, false
+		}
+		return udpDatagram{srcIP: srcIP, srcPort: srcPort, dstPort: dstPort, payload: append([]byte(nil), body[8:uLen]...)}, true
 	case ipProtoIPv4:
-		if len(ip) < 28 || (ip[0]>>4) != 4 || ip[9] != ipProtoUDP {
+		if len(ip) < 28 || (ip[0]>>4) != 4 {
 			return udpDatagram{}, false
 		}
 		ihl := int(ip[0]&0x0F) * 4
@@ -352,17 +442,180 @@ func parseUDPIPPacket(nextHdr byte, ip []byte) (udpDatagram, bool) {
 			return udpDatagram{}, false
 		}
 		srcIP := net.IP(append([]byte(nil), ip[12:16]...))
-		udp := ip[ihl:]
-		srcPort := binary.BigEndian.Uint16(udp[0:2])
-		dstPort := binary.BigEndian.Uint16(udp[2:4])
-		uLen := int(binary.BigEndian.Uint16(udp[4:6]))
-		if uLen < 8 || uLen > len(udp) {
+		proto := ip[9]
+		body := ip[ihl:]
+		if proto == ipProtoESP && inner != nil {
+			decProto, decBody, err := decryptTransportESP(inner, body)
+			if err != nil || decProto != ipProtoUDP {
+				return udpDatagram{}, false
+			}
+			proto = decProto
+			body = decBody
+		}
+		if proto != ipProtoUDP || len(body) < 8 {
 			return udpDatagram{}, false
 		}
-		return udpDatagram{srcIP: srcIP, srcPort: srcPort, dstPort: dstPort, payload: append([]byte(nil), udp[8:uLen]...)}, true
+		srcPort := binary.BigEndian.Uint16(body[0:2])
+		dstPort := binary.BigEndian.Uint16(body[2:4])
+		uLen := int(binary.BigEndian.Uint16(body[4:6]))
+		if uLen < 8 || uLen > len(body) {
+			return udpDatagram{}, false
+		}
+		return udpDatagram{srcIP: srcIP, srcPort: srcPort, dstPort: dstPort, payload: append([]byte(nil), body[8:uLen]...)}, true
 	default:
 		return udpDatagram{}, false
 	}
+}
+
+// buildTransportESPIPPacket wraps a UDP segment in 3GPP TS 33.203 transport-mode ESP inside IPv6 or IPv4.
+func buildTransportESPIPPacket(srcIP net.IP, srcPort uint16, dstIP net.IP, dstPort uint16, sa *IPsec3GPPSA, seq uint32, payload []byte) ([]byte, byte, error) {
+	udpLen := 8 + len(payload)
+	udp := make([]byte, udpLen)
+	binary.BigEndian.PutUint16(udp[0:2], srcPort)
+	binary.BigEndian.PutUint16(udp[2:4], dstPort)
+	binary.BigEndian.PutUint16(udp[4:6], uint16(udpLen))
+	copy(udp[8:], payload)
+
+	isV4 := srcIP.To4() != nil && dstIP.To4() != nil
+	if isV4 {
+		binary.BigEndian.PutUint16(udp[6:8], udpChecksumV4(srcIP.To4(), dstIP.To4(), udp))
+	} else {
+		binary.BigEndian.PutUint16(udp[6:8], udpChecksumV6(srcIP.To16(), dstIP.To16(), udp))
+	}
+
+	espBody, err := encryptTransportESP(sa, seq, ipProtoUDP, udp)
+	if err != nil {
+		return nil, 0, err
+	}
+	if isV4 {
+		totalLen := 20 + len(espBody)
+		ip := make([]byte, totalLen)
+		ip[0] = 0x45
+		binary.BigEndian.PutUint16(ip[2:4], uint16(totalLen))
+		ip[8] = 64
+		ip[9] = ipProtoESP
+		copy(ip[12:16], srcIP.To4())
+		copy(ip[16:20], dstIP.To4())
+		binary.BigEndian.PutUint16(ip[10:12], ipChecksum(ip[:20]))
+		copy(ip[20:], espBody)
+		return ip, ipProtoIPv4, nil
+	}
+	ip := make([]byte, 40+len(espBody))
+	ip[0] = 0x60
+	binary.BigEndian.PutUint16(ip[4:6], uint16(len(espBody)))
+	ip[6] = ipProtoESP
+	ip[7] = 64
+	copy(ip[8:24], srcIP.To16())
+	copy(ip[24:40], dstIP.To16())
+	copy(ip[40:], espBody)
+	return ip, ipProtoIPv6, nil
+}
+
+func ipsec3gppMAC(alg string, ik []byte) (func() hash.Hash, []byte, int) {
+	if strings.EqualFold(alg, "hmac-md5-96") {
+		key := make([]byte, 16)
+		copy(key, ik)
+		return md5.New, key, 12
+	}
+	// 3GPP TS 33.203 Annex H: hmac-sha-1-96 pads 128-bit IK with 32 zero bits to 160 bits.
+	key := make([]byte, 20)
+	copy(key, ik)
+	return sha1.New, key, 12
+}
+
+func encryptTransportESP(sa *IPsec3GPPSA, seq uint32, nextHdr byte, inner []byte) ([]byte, error) {
+	hFn, authKey, icvLen := ipsec3gppMAC(sa.Alg, sa.IK)
+	if strings.EqualFold(sa.EAlg, "aes-cbc") {
+		block, err := aes.NewCipher(sa.CK)
+		if err != nil {
+			return nil, err
+		}
+		padLen := aes.BlockSize - ((len(inner) + 2) % aes.BlockSize)
+		if padLen == aes.BlockSize {
+			padLen = 0
+		}
+		plain := make([]byte, len(inner)+padLen+2)
+		copy(plain, inner)
+		for i := 0; i < padLen; i++ {
+			plain[len(inner)+i] = byte(i + 1)
+		}
+		plain[len(plain)-2] = byte(padLen)
+		plain[len(plain)-1] = nextHdr
+		iv := make([]byte, aes.BlockSize)
+		_, _ = rand.Read(iv)
+		ct := make([]byte, len(plain))
+		cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, plain)
+		out := make([]byte, 8+len(iv)+len(ct)+icvLen)
+		binary.BigEndian.PutUint32(out[0:4], sa.ServerSPIS)
+		binary.BigEndian.PutUint32(out[4:8], seq)
+		copy(out[8:8+len(iv)], iv)
+		copy(out[8+len(iv):8+len(iv)+len(ct)], ct)
+		m := hmac.New(hFn, authKey)
+		m.Write(out[:len(out)-icvLen])
+		copy(out[len(out)-icvLen:], m.Sum(nil)[:icvLen])
+		return out, nil
+	}
+
+	// ealg=null: 4-byte alignment + 12-byte ICV
+	padLen := (4 - ((len(inner) + 2) % 4)) % 4
+	out := make([]byte, 8+len(inner)+padLen+2+icvLen)
+	binary.BigEndian.PutUint32(out[0:4], sa.ServerSPIS)
+	binary.BigEndian.PutUint32(out[4:8], seq)
+	copy(out[8:], inner)
+	for i := 0; i < padLen; i++ {
+		out[8+len(inner)+i] = byte(i + 1)
+	}
+	out[8+len(inner)+padLen] = byte(padLen)
+	out[8+len(inner)+padLen+1] = nextHdr
+	m := hmac.New(hFn, authKey)
+	m.Write(out[:len(out)-icvLen])
+	copy(out[len(out)-icvLen:], m.Sum(nil)[:icvLen])
+	return out, nil
+}
+
+func decryptTransportESP(sa *IPsec3GPPSA, pkt []byte) (byte, []byte, error) {
+	hFn, authKey, icvLen := ipsec3gppMAC(sa.Alg, sa.IK)
+	if len(pkt) < 8+2+icvLen {
+		return 0, nil, errors.New("inner ESP too short")
+	}
+	spi := binary.BigEndian.Uint32(pkt[0:4])
+	if spi != sa.ClientSPIC && spi != sa.ClientSPIS {
+		return 0, nil, fmt.Errorf("inner ESP SPI 0x%08x mismatch", spi)
+	}
+	m := hmac.New(hFn, authKey)
+	m.Write(pkt[:len(pkt)-icvLen])
+	if !hmac.Equal(m.Sum(nil)[:icvLen], pkt[len(pkt)-icvLen:]) {
+		return 0, nil, errors.New("inner ESP ICV failed")
+	}
+	if strings.EqualFold(sa.EAlg, "aes-cbc") {
+		if len(pkt) < 8+aes.BlockSize+aes.BlockSize+icvLen {
+			return 0, nil, errors.New("inner AES ESP too short")
+		}
+		block, err := aes.NewCipher(sa.CK)
+		if err != nil {
+			return 0, nil, err
+		}
+		iv := pkt[8 : 8+aes.BlockSize]
+		ct := pkt[8+aes.BlockSize : len(pkt)-icvLen]
+		if len(ct)%aes.BlockSize != 0 {
+			return 0, nil, errors.New("invalid inner AES ciphertext length")
+		}
+		pt := make([]byte, len(ct))
+		cipher.NewCBCDecrypter(block, iv).CryptBlocks(pt, ct)
+		padLen := int(pt[len(pt)-2])
+		nextHdr := pt[len(pt)-1]
+		if padLen+2 > len(pt) {
+			return 0, nil, errors.New("invalid inner AES pad")
+		}
+		return nextHdr, pt[:len(pt)-padLen-2], nil
+	}
+	plain := pkt[8 : len(pkt)-icvLen]
+	padLen := int(plain[len(plain)-2])
+	nextHdr := plain[len(plain)-1]
+	if padLen+2 > len(plain) {
+		return 0, nil, errors.New("invalid inner NULL pad")
+	}
+	return nextHdr, plain[:len(plain)-padLen-2], nil
 }
 
 func ipChecksum(data []byte) uint16 {

@@ -273,4 +273,21 @@ func TestIMSDigestAndSIPParsing(t *testing.T) {
 	if err != nil || resp.statusCode != 200 || len(resp.allHeaders("P-Associated-URI")) != 2 {
 		t.Fatalf("parseSIPResponse mismatch: %+v, err=%v", resp, err)
 	}
+
+	// Security-Server parsing + inner transport-mode ESP (ealg=null + hmac-sha-1-96)
+	srv := parseSecurityServer("ipsec-3gpp;q=0.5;alg=hmac-sha-1-96;ealg=null;prot=esp;mod=trans;spi-c=1001;spi-s=1002;port-c=5061;port-s=5062")
+	if srv == nil || srv.spiS != 1002 || srv.portS != 5062 || srv.alg != "hmac-sha-1-96" || srv.ealg != "null" {
+		t.Fatalf("parseSecurityServer = %+v", srv)
+	}
+	saOut := &IPsec3GPPSA{ClientSPIC: 1001, ClientSPIS: 1002, ServerSPIC: 1001, ServerSPIS: 1002, Alg: "hmac-sha-1-96", EAlg: "null", IK: bytes.Repeat([]byte{0x77}, 16), CK: bytes.Repeat([]byte{0x88}, 16)}
+	srcIP := net.ParseIP("2607:fc20:7394:907b:ac39:8a5b:4b76:db02")
+	dstIP := net.ParseIP("fd00:976a:c202:1809::5")
+	ipPkt, nextHdr, err := buildTransportESPIPPacket(srcIP, 34567, dstIP, 5062, saOut, 1, []byte("SIP/2.0 200 OK\r\n\r\n"))
+	if err != nil || nextHdr != ipProtoIPv6 {
+		t.Fatalf("buildTransportESPIPPacket err=%v", err)
+	}
+	dg, ok := parseUDPIPPacketWithInner(nextHdr, ipPkt, saOut)
+	if !ok || string(dg.payload) != "SIP/2.0 200 OK\r\n\r\n" {
+		t.Fatalf("parseUDPIPPacketWithInner failed: ok=%v dg=%+v", ok, dg)
+	}
 }
