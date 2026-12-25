@@ -2,21 +2,59 @@
 
 [中文](README.md)
 
-**Smart 4G/5G Cellular Voice Gateway & SMS Hub (v1.4.10)**  
+**Smart 4G/5G Cellular Voice Gateway & SMS Hub (v1.4.11)**  
 Built in Go with an embedded React Web UI and SQLite: native SIP VoIP PBX, auto-connected browser call audio, iOS direct/cloud-relay dual mode, SGP.22 eSIM management, realtime AI call answering, privacy-first LLM SMS classification, RBAC multi-user accounts, and multi-channel notifications.
+
+- **Official Website**: [https://sim-callhub.com](https://sim-callhub.com)
 
 ---
 
-## ✨ Key Features
+## ✨ Detailed Features
 
-- **📱 Native SIP VoIP & Browser Calling**: Pure Go RFC 3261/3550 engine (`PCMU`/`PCMA`, `inband`/`rfc-2833` DTMF) compatible with Zoiper, Groundwire, MicroSIP, and Telephone. Browser calls auto-connect audio by default with autoplay-policy fallback recovery.
-- **📲 iOS Companion & Dual-Mode Access**: Works with the SimCallHub iOS app, supporting both **free direct connection** and **cloud relay** modes (`Settings → iOS & Cloud Relay`).
-- **🤖 Realtime AI Call Assistant**: Supports **ByteDance Doubao Realtime** and **Alibaba Cloud Bailian Qwen-Omni-Realtime**. Unanswered calls roll over to full-duplex AI answering with custom persona, daily/per-caller limits, call recording, and instant summary push.
-- **💳 Chip-Level SGP.22 eSIM Manager**: Reads EID, free NVM, and profiles on soldered eUICC chips and removable cards (**Xesim X7/X2, 5ber, estk.me**). Supports one-click profile switching via `AT+CFUN=0/1` slot reset without dropping the USB link, plus disable, rename, and delete.
-- **✉️ Privacy-First LLM SMS Sorting & MMS**: Masks sensitive numbers/codes locally via regex before calling Qwen / DeepSeek / OpenAI-compatible models to categorize SMS into 9 buckets with one-tap OTP copy. Also supports MMS reception, contacts, and caller labeling.
-- **🔔 Multi-Channel Notifications**: Pushes filtered SMS, incoming/missed calls, AI summaries, and urgent call alerts to WeCom, Feishu (Lark), DingTalk, and Telegram Bot.
-- **👥 Multi-User RBAC**: Default admin account (`admin` / `admin`) with full permissions, plus sub-accounts with per-device/SIM and per-module access control.
-- **⚡ Driverless `libusb` Direct Access**: Talks directly to `/dev/bus/usb` without kernel `option.ko` serial drivers (ideal for Synology DSM 7.x), with auto-reconnect and self-signed HTTPS.
+### 1. Dashboard & Multi-SIM Overview
+- **Live Modem & Signal Telemetry**: Monitor all connected 4G/5G modems in one view with carrier name, RAT, cell metrics (RSRP / RSRQ / SINR), and SIM readiness.
+- **Activity Summary**: Real-time today's SMS count, category distribution chart, unread counters, and recent calls with quick dial-back.
+
+### 2. SMS & MMS Hub
+- **Threaded Conversations & Long SMS**: Groups messages by peer number with web compose/reply, automatic long-SMS segmentation (GSM-7 / UCS-2), and delivery tracking.
+- **MMS Reception**: Receives and parses carrier MMS multimedia attachments and stores them alongside SMS threads.
+- **Synced Filter Bar & Drag Reordering**: The top SMS filter bar always reflects all configured categories (including `0`-count items) and supports **manual drag-and-drop reordering** persisted locally.
+- **One-Tap OTP Extraction**: Automatically detects verification codes and highlights them with a one-click copy pill.
+
+### 3. Privacy-First LLM SMS Classification
+- **Local Regex Redaction**: Before calling any LLM, sensitive fields (bank cards, ID/passport numbers, phone numbers, amounts, tracking numbers, and OTPs) are masked locally into placeholders such as `[验证码]` / `[手机号]`.
+- **Broad Model Compatibility**: Supports OpenAI-compatible endpoints (Qwen, DeepSeek, Ollama, etc.) and Anthropic APIs.
+- **Custom Categories & Prompt Safeguard**: Customize category names and LLM descriptions; renaming syncs notification skip rules, and editing names/prompts displays a clear red reminder next to "Reclassify all SMS" so historical messages are only re-run on demand without accidental token burn. Includes an interactive playground to inspect redacted payloads and model logs.
+
+### 4. Native SIP VoIP & Browser Calling
+- **Pure Go SIP PBX**: Built-in RFC 3261/3550 engine (`PCMU`/`PCMA`, `inband`/`rfc-2833` DTMF) supporting multiple extensions with per-modem binding isolation, compatible with Zoiper, Groundwire, MicroSIP, and Telephone.
+- **Browser Voice Calls**: Dial out, answer incoming calls, send in-call DTMF tones (for IVR hotlines), and mute directly in the browser; incoming and outgoing calls **auto-connect audio by default** with autoplay-policy fallback recovery.
+- **Call History & Recordings**: Saves call logs and two-way audio recordings for inline playback and download in both Web UI and iOS.
+
+### 5. Dual Realtime AI Call Assistant & Voicemail
+- **Two Realtime Voice Models**: Supports **ByteDance Doubao Realtime** and **Alibaba Cloud Bailian Qwen-Omni-Realtime** for low-latency full-duplex voice conversations.
+- **SIP Ring-Timeout Rollover**: Configure extension ring timeout (10–60s or immediate) before calls automatically hand over to the AI assistant.
+- **Granular Controls & Voicemail**: Custom persona and greeting, daily/per-caller call limits, automatic call summaries and category tags, plus static TTS-generated voicemail clips (mutually exclusive with realtime AI answering).
+
+### 6. Chip-Level SGP.22 eSIM Manager
+- **Broad eUICC Compatibility**: Works with soldered eUICC chips and removable programmable cards (**Xesim X7/X2, 5ber, estk.me**) via standard ISD-R APDU channels.
+- **Full Profile Lifecycle**: Inspect EID, free NVM space, and installed profiles; download/write new profiles, switch active profiles in one click (`AT+CFUN=0/1` slot reset without dropping USB), disable, rename, and delete.
+
+### 7. Contacts & Yellow Pages
+- **Contacts & Avatars**: Manage contacts with custom avatars, automatically matched across SMS conversations and call logs.
+- **Built-In Yellow Pages**: Includes common banks, couriers, carriers, and service logos; supports one-click online sync from `metowolf/vCards` as well as manual add/edit/delete.
+
+### 8. Multi-Channel Instant Notifications
+- **Supported Channels**: **WeCom, Feishu (Lark), DingTalk, and Telegram Bot**.
+- **Flexible Rules**: Filter out specific SMS categories, mask OTP digits in notifications, enable continuous incoming ring alerts, missed-call alerts, AI call summaries, and urgent-call notifications.
+
+### 9. Multi-User RBAC & Security
+- **Admin & Sub-Accounts**: Default `admin / admin` account (renameable and password-changeable) plus sub-accounts with per-device/SIM and per-module permissions (SMS, Calls, Contacts, Devices, Logs, and individual Settings tabs).
+- **Self-Contained Storage & TLS**: Auto-generates self-signed HTTPS certificates on first boot; single-file SQLite database with backup export and restore.
+
+### 10. Driverless `libusb` Access & Diagnostics
+- **User-Space USB**: Talks directly to `/dev/bus/usb` without kernel `option.ko` serial drivers (ideal for Synology DSM 7.x), with automatic reconnect on USB drops.
+- **Modem & SIM Tooling**: Supports SIM PIN/PUK unlock and auto-unlock on boot, serving cell info, web AT command console, and live operational logs.
 
 ---
 
@@ -51,7 +89,7 @@ version: '3.8'
 
 services:
   simcallhub:
-    image: simcallhub:v1.4.10
+    image: simcallhub:v1.4.11
     container_name: simcallhub
     restart: unless-stopped
     privileged: true
