@@ -1,0 +1,322 @@
+package vowifi
+
+import (
+	"context"
+	"crypto/md5"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+)
+
+// IMSRegisterResult summarizes the outcome of an IMS SIP REGISTER probe over the ESP tunnel.
+type IMSRegisterResult struct {
+	Registered     bool     `json:"registered"`
+	StatusCode     int      `json:"statusCode"`
+	StatusText     string   `json:"statusText"`
+	PCSCF          string   `json:"pcscf"`
+	IMPI           string   `json:"impi"`
+	IMPU           string   `json:"impu"`
+	Domain         string   `json:"domain"`
+	IdentitySource string   `json:"identitySource"`
+	AssociatedURIs []string `json:"associatedUris,omitempty"`
+	ServiceRoutes  []string `json:"serviceRoutes,omitempty"`
+	SecurityServer string   `json:"securityServer,omitempty"`
+	Expires        int      `json:"expires,omitempty"`
+}
+
+// ProbeIMSRegister executes a 3GPP TS 24.229 SIP REGISTER + 401 AKAv1-MD5 (with AUTS resync)
+// flow against the carrier P-CSCF through the user-space ESP tunnel.
+func ProbeIMSRegister(ctx context.Context, tun *ESPTunnel, imsID IMSIdentity, sim SIMAuthBackend, logf func(string, ...any)) (*IMSRegisterResult, error) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	var pcscfIP net.IP
+	if tun.LocalIP().To4() == nil && len(tun.sa.Result.PCSCFv6) > 0 {
+		pcscfIP = tun.sa.Result.PCSCFv6[0]
+	} else if len(tun.sa.Result.PCSCFv4) > 0 {
+		pcscfIP = tun.sa.Result.PCSCFv4[0]
+	} else if len(tun.sa.Result.PCSCFv6) > 0 {
+		pcscfIP = tun.sa.Result.PCSCFv6[0]
+	} else {
+		return nil, errors.New("ePDG did not return any P-CSCF address")
+	}
+
+	const pcscfPort = 5060
+	callID := randomHex(12) + "@" + formatSIPHost(tun.LocalIP())
+	fromTag := randomHex(6)
+	cseq := 1
+
+	res := &IMSRegisterResult{
+		PCSCF:          net.JoinHostPort(pcscfIP.String(), strconv.Itoa(pcscfPort)),
+		IMPI:           imsID.IMPI,
+		IMPU:           imsID.IMPU,
+		Domain:         imsID.Domain,
+		IdentitySource: imsID.Source,
+	}
+
+	// Step 1: Initial unprotected REGISTER.
+	authInit := fmt.Sprintf(`Digest username="%s", realm="%s", nonce="", uri="sip:%s", response=""`,
+		imsID.IMPI, imsID.Domain, imsID.Domain)
+	reg1 := buildIMSRegister(tun.LocalIP(), tun.LocalPort(), imsID, callID, fromTag, cseq, authInit)
+	logf("-> SIP REGISTER #%d to %s (IMPI=%s)", cseq, res.PCSCF, imsID.IMPI)
+
+	rawResp, err := tun.SendRecvUDP(ctx, pcscfIP, pcscfPort, []byte(reg1))
+	if err != nil {
+		return res, fmt.Errorf("SIP REGISTER #1 failed: %w", err)
+	}
+	resp, err := parseSIPResponse(string(rawResp))
+	if err != nil {
+		return res, fmt.Errorf("parse SIP response #1: %w", err)
+	}
+	res.StatusCode = resp.statusCode
+	res.StatusText = resp.statusText
+	if secSrv := resp.firstHeader("Security-Server"); secSrv != "" {
+		res.SecurityServer = secSrv
+		logf("<- Security-Server: %s", secSrv)
+	}
+	logf("<- SIP %d %s", resp.statusCode, resp.statusText)
+
+	// Handle 401 Unauthorized (up to 2 rounds for AUTS resync).
+	for round := 0; round < 2 && resp.statusCode == 401; round++ {
+		wwwAuth := resp.firstHeader("WWW-Authenticate")
+		if wwwAuth == "" {
+			return res, errors.New("401 Unauthorized missing WWW-Authenticate header")
+		}
+		params := parseDigestParams(wwwAuth)
+		nonceB64 := params["nonce"]
+		realm := params["realm"]
+		if realm == "" {
+			realm = imsID.Domain
+		}
+		nonceBytes, err := base64.StdEncoding.DecodeString(nonceB64)
+		if err != nil || len(nonceBytes) < 32 {
+			return res, fmt.Errorf("invalid AKA nonce in 401 (%d bytes)", len(nonceBytes))
+		}
+		randVal := nonceBytes[0:16]
+		autnVal := nonceBytes[16:32]
+
+		authRes, err := sim.Authenticate(ctx, randVal, autnVal)
+		if err != nil {
+			return res, fmt.Errorf("SIM Authenticate for IMS 401 failed: %w", err)
+		}
+		cseq++
+		var authHdr string
+		if authRes.SyncFailure {
+			logf("SIM returned AUTS sync failure; sending resync REGISTER #%d", cseq)
+			autsB64 := base64.StdEncoding.EncodeToString(authRes.AUTS)
+			authHdr = fmt.Sprintf(`Digest username="%s", realm="%s", nonce="%s", uri="sip:%s", response="", auts="%s"`,
+				imsID.IMPI, realm, nonceB64, imsID.Domain, autsB64)
+		} else {
+			uri := "sip:" + imsID.Domain
+			alg := params["algorithm"]
+			if alg == "" {
+				alg = "AKAv1-MD5"
+			}
+			qop := pickQop(params["qop"])
+			cnonce := randomHex(8)
+			nc := "00000001"
+			digest := ComputeAKAv1MD5(imsID.IMPI, realm, authRes.RES, "REGISTER", uri, nonceB64, nc, cnonce, qop)
+			var parts []string
+			parts = append(parts,
+				fmt.Sprintf(`username="%s"`, imsID.IMPI),
+				fmt.Sprintf(`realm="%s"`, realm),
+				fmt.Sprintf(`nonce="%s"`, nonceB64),
+				fmt.Sprintf(`uri="%s"`, uri),
+				fmt.Sprintf(`response="%s"`, digest),
+				fmt.Sprintf(`algorithm=%s`, alg),
+			)
+			if qop != "" {
+				parts = append(parts, fmt.Sprintf(`qop=%s`, qop), fmt.Sprintf(`nc=%s`, nc), fmt.Sprintf(`cnonce="%s"`, cnonce))
+			}
+			if op := params["opaque"]; op != "" {
+				parts = append(parts, fmt.Sprintf(`opaque="%s"`, op))
+			}
+			authHdr = "Digest " + strings.Join(parts, ", ")
+			logf("-> SIP REGISTER #%d (AKAv1-MD5 authenticated)", cseq)
+		}
+
+		regNext := buildIMSRegister(tun.LocalIP(), tun.LocalPort(), imsID, callID, fromTag, cseq, authHdr)
+		rawResp, err = tun.SendRecvUDP(ctx, pcscfIP, pcscfPort, []byte(regNext))
+		if err != nil {
+			return res, fmt.Errorf("SIP REGISTER #%d failed: %w", cseq, err)
+		}
+		resp, err = parseSIPResponse(string(rawResp))
+		if err != nil {
+			return res, fmt.Errorf("parse SIP response #%d: %w", cseq, err)
+		}
+		res.StatusCode = resp.statusCode
+		res.StatusText = resp.statusText
+		logf("<- SIP %d %s", resp.statusCode, resp.statusText)
+	}
+
+	if resp.statusCode == 200 {
+		res.Registered = true
+		res.AssociatedURIs = resp.allHeaders("P-Associated-URI")
+		res.ServiceRoutes = resp.allHeaders("Service-Route")
+		if exp := resp.firstHeader("Expires"); exp != "" {
+			res.Expires, _ = strconv.Atoi(strings.TrimSpace(exp))
+		}
+		logf("IMS 注册成功 (200 OK)! P-Associated-URI=%v", res.AssociatedURIs)
+		return res, nil
+	}
+	return res, fmt.Errorf("IMS REGISTER returned SIP %d %s", resp.statusCode, resp.statusText)
+}
+
+func formatSIPHost(ip net.IP) string {
+	if ip.To4() == nil {
+		return "[" + ip.String() + "]"
+	}
+	return ip.String()
+}
+
+func buildIMSRegister(localIP net.IP, localPort uint16, imsID IMSIdentity, callID, fromTag string, cseq int, authHeader string) string {
+	host := formatSIPHost(localIP)
+	branch := "z9hG4bK" + randomHex(8)
+	user := strings.SplitN(imsID.IMPI, "@", 2)[0]
+	var b strings.Builder
+	fmt.Fprintf(&b, "REGISTER sip:%s SIP/2.0\r\n", imsID.Domain)
+	fmt.Fprintf(&b, "Via: SIP/2.0/UDP %s:%d;branch=%s;rport\r\n", host, localPort, branch)
+	fmt.Fprintf(&b, "Max-Forwards: 70\r\n")
+	fmt.Fprintf(&b, "From: <%s>;tag=%s\r\n", imsID.IMPU, fromTag)
+	fmt.Fprintf(&b, "To: <%s>\r\n", imsID.IMPU)
+	fmt.Fprintf(&b, "Call-ID: %s\r\n", callID)
+	fmt.Fprintf(&b, "CSeq: %d REGISTER\r\n", cseq)
+	fmt.Fprintf(&b, "Contact: <sip:%s@%s:%d>;expires=3600\r\n", user, host, localPort)
+	fmt.Fprintf(&b, "Expires: 3600\r\n")
+	fmt.Fprintf(&b, "Authorization: %s\r\n", authHeader)
+	fmt.Fprintf(&b, "P-Access-Network-Info: IEEE-802.11;i-wlan-node-id=000000000000\r\n")
+	fmt.Fprintf(&b, "Supported: path, gruu\r\n")
+	fmt.Fprintf(&b, "User-Agent: SimCallHub-IMS/1.0\r\n")
+	fmt.Fprintf(&b, "Content-Length: 0\r\n\r\n")
+	return b.String()
+}
+
+// ComputeAKAv1MD5 computes RFC 3310 / RFC 2617 Digest response using raw binary RES as password.
+func ComputeAKAv1MD5(username, realm string, resBytes []byte, method, uri, nonce, nc, cnonce, qop string) string {
+	h1 := md5.New()
+	h1.Write([]byte(username + ":" + realm + ":"))
+	h1.Write(resBytes)
+	ha1 := hex.EncodeToString(h1.Sum(nil))
+
+	h2 := md5.Sum([]byte(method + ":" + uri))
+	ha2 := hex.EncodeToString(h2[:])
+
+	var raw string
+	if qop != "" {
+		raw = ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":" + qop + ":" + ha2
+	} else {
+		raw = ha1 + ":" + nonce + ":" + ha2
+	}
+	sum := md5.Sum([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+type sipResponse struct {
+	statusCode int
+	statusText string
+	headers    map[string][]string
+}
+
+func (r *sipResponse) firstHeader(name string) string {
+	vals := r.headers[strings.ToLower(name)]
+	if len(vals) == 0 {
+		return ""
+	}
+	return vals[0]
+}
+
+func (r *sipResponse) allHeaders(name string) []string {
+	return r.headers[strings.ToLower(name)]
+}
+
+func parseSIPResponse(raw string) (*sipResponse, error) {
+	head := raw
+	if idx := strings.Index(raw, "\r\n\r\n"); idx >= 0 {
+		head = raw[:idx]
+	}
+	lines := strings.Split(head, "\r\n")
+	if len(lines) == 0 {
+		return nil, errors.New("empty SIP response")
+	}
+	parts := strings.SplitN(lines[0], " ", 3)
+	if len(parts) < 2 || !strings.HasPrefix(parts[0], "SIP/2.0") {
+		return nil, fmt.Errorf("invalid SIP status line: %q", lines[0])
+	}
+	code, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return nil, fmt.Errorf("invalid SIP status code: %q", parts[1])
+	}
+	text := ""
+	if len(parts) >= 3 {
+		text = parts[2]
+	}
+	hdrs := map[string][]string{}
+	for _, line := range lines[1:] {
+		if line == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		lk := strings.ToLower(strings.TrimSpace(k))
+		hdrs[lk] = append(hdrs[lk], strings.TrimSpace(v))
+	}
+	return &sipResponse{statusCode: code, statusText: text, headers: hdrs}, nil
+}
+
+func parseDigestParams(header string) map[string]string {
+	out := map[string]string{}
+	s := strings.TrimSpace(header)
+	if idx := strings.IndexByte(s, ' '); idx >= 0 {
+		s = strings.TrimSpace(s[idx+1:])
+	}
+	for len(s) > 0 {
+		s = strings.TrimLeft(s, " ,")
+		eq := strings.IndexByte(s, '=')
+		if eq < 0 {
+			break
+		}
+		key := strings.ToLower(strings.TrimSpace(s[:eq]))
+		s = strings.TrimSpace(s[eq+1:])
+		var val string
+		if strings.HasPrefix(s, `"`) {
+			s = s[1:]
+			end := strings.IndexByte(s, '"')
+			if end < 0 {
+				val, s = s, ""
+			} else {
+				val, s = s[:end], s[end+1:]
+			}
+		} else {
+			comma := strings.IndexByte(s, ',')
+			if comma < 0 {
+				val, s = strings.TrimSpace(s), ""
+			} else {
+				val, s = strings.TrimSpace(s[:comma]), s[comma+1:]
+			}
+		}
+		out[key] = val
+	}
+	return out
+}
+
+func pickQop(qopList string) string {
+	for _, part := range strings.Split(qopList, ",") {
+		if strings.TrimSpace(part) == "auth" {
+			return "auth"
+		}
+	}
+	return ""
+}
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}

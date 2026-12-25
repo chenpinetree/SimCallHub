@@ -211,3 +211,66 @@ func TestIKEv2CryptoAndCPReply(t *testing.T) {
 		t.Fatalf("parseEFDirAID = %q", aid)
 	}
 }
+
+func TestESPEncryptDecryptAndIPv6UDP(t *testing.T) {
+	srcIP := net.ParseIP("2607:fc20:7394:907b:ac39:8a5b:4b76:db02")
+	dstIP := net.ParseIP("fd00:976a:2:151::5")
+	payload := []byte("REGISTER sip:ims.mnc240.mcc310.3gppnetwork.org SIP/2.0\r\n\r\n")
+
+	ipPkt, nextHdr, err := buildUDPIPPacket(srcIP, 34567, dstIP, 5060, payload)
+	if err != nil || nextHdr != ipProtoIPv6 {
+		t.Fatalf("buildUDPIPPacket failed: nextHdr=%d err=%v", nextHdr, err)
+	}
+
+	keysOut := ESPKeys{
+		LocalSPI:   0x11223344,
+		RemoteSPI:  0x55667788,
+		EncrKeyLen: 16,
+		IntegID:    integHMACSHA256128,
+		EncrOut:    bytes.Repeat([]byte{0x1A}, 16),
+		IntegOut:   bytes.Repeat([]byte{0x2B}, 32),
+	}
+	// Peer decrypts using reversed SPI/key direction.
+	keysIn := ESPKeys{
+		LocalSPI:   0x55667788,
+		RemoteSPI:  0x11223344,
+		EncrKeyLen: 16,
+		IntegID:    integHMACSHA256128,
+		EncrIn:     keysOut.EncrOut,
+		IntegIn:    keysOut.IntegOut,
+	}
+
+	espPkt, err := EncryptESP(keysOut, 1, nextHdr, ipPkt)
+	if err != nil {
+		t.Fatalf("EncryptESP failed: %v", err)
+	}
+	gotNext, gotIP, err := DecryptESP(keysIn, espPkt)
+	if err != nil || gotNext != ipProtoIPv6 {
+		t.Fatalf("DecryptESP failed: next=%d err=%v", gotNext, err)
+	}
+	dg, ok := parseUDPIPPacket(gotNext, gotIP)
+	if !ok || dg.srcPort != 34567 || dg.dstPort != 5060 || !bytes.Equal(dg.payload, payload) {
+		t.Fatalf("parseUDPIPPacket mismatch: ok=%v dg=%+v", ok, dg)
+	}
+}
+
+func TestIMSDigestAndSIPParsing(t *testing.T) {
+	params := parseDigestParams(`Digest realm="msg.pc.t-mobile.com", nonce="QUFBQUFBQUFBQUFBQUFBQUJCQkJCQkJCQkJCQkJCQkI=", algorithm=AKAv1-MD5, qop="auth"`)
+	if params["realm"] != "msg.pc.t-mobile.com" || params["algorithm"] != "AKAv1-MD5" || pickQop(params["qop"]) != "auth" {
+		t.Fatalf("parseDigestParams = %+v", params)
+	}
+	digest := ComputeAKAv1MD5("310240353454717@msg.pc.t-mobile.com", "msg.pc.t-mobile.com", bytes.Repeat([]byte{0x44}, 8), "REGISTER", "sip:msg.pc.t-mobile.com", params["nonce"], "00000001", "abcdef12", "auth")
+	if len(digest) != 32 {
+		t.Fatalf("expected 32-hex MD5 digest, got %q", digest)
+	}
+
+	raw := "SIP/2.0 200 OK\r\n" +
+		"P-Associated-URI: <sip:+12065550199@msg.pc.t-mobile.com>\r\n" +
+		"P-Associated-URI: <tel:+12065550199>\r\n" +
+		"Service-Route: <sip:orig@scscf.msg.pc.t-mobile.com:5060;lr>\r\n" +
+		"Expires: 3600\r\n\r\n"
+	resp, err := parseSIPResponse(raw)
+	if err != nil || resp.statusCode != 200 || len(resp.allHeaders("P-Associated-URI")) != 2 {
+		t.Fatalf("parseSIPResponse mismatch: %+v, err=%v", resp, err)
+	}
+}

@@ -184,27 +184,29 @@ func (s *Service) Refresh(ctx context.Context) error {
 	return s.Do(ctx, func(context.Context, *modem.Modem) error { return nil })
 }
 
-// VoWiFiProbeReport summarizes an online VoWiFi ePDG/EAP-AKA diagnostic run.
+// VoWiFiProbeReport summarizes an online VoWiFi ePDG/EAP-AKA + IMS SIP REGISTER diagnostic run.
 type VoWiFiProbeReport struct {
-	OK          bool     `json:"ok"`
-	IMSI        string   `json:"imsi,omitempty"`
-	MCC         string   `json:"mcc,omitempty"`
-	MNC         string   `json:"mnc,omitempty"`
-	EPDGHost    string   `json:"epdgHost,omitempty"`
-	ResolvedIPs []string `json:"resolvedIps,omitempty"`
-	EPDGIP      string   `json:"epdgIp,omitempty"`
-	NATDetected bool     `json:"natDetected,omitempty"`
-	DHGroup     uint16   `json:"dhGroup,omitempty"`
-	EncrKeyBits int      `json:"encrKeyBits,omitempty"`
-	EAPMethod   string   `json:"eapMethod,omitempty"`
-	IMSIPv4     []string `json:"imsIpv4,omitempty"`
-	IMSIPv6     []string `json:"imsIpv6,omitempty"`
-	PCSCFv4     []string `json:"pcscfIpv4,omitempty"`
-	PCSCFv6     []string `json:"pcscfIpv6,omitempty"`
-	DNSv4       []string `json:"dnsIpv4,omitempty"`
-	DNSv6       []string `json:"dnsIpv6,omitempty"`
-	Logs        []string `json:"logs"`
-	Error       string   `json:"error,omitempty"`
+	OK          bool                      `json:"ok"`
+	IMSI        string                    `json:"imsi,omitempty"`
+	MCC         string                    `json:"mcc,omitempty"`
+	MNC         string                    `json:"mnc,omitempty"`
+	EPDGHost    string                    `json:"epdgHost,omitempty"`
+	ResolvedIPs []string                  `json:"resolvedIps,omitempty"`
+	EPDGIP      string                    `json:"epdgIp,omitempty"`
+	NATDetected bool                      `json:"natDetected,omitempty"`
+	DHGroup     uint16                    `json:"dhGroup,omitempty"`
+	EncrKeyBits int                       `json:"encrKeyBits,omitempty"`
+	EAPMethod   string                    `json:"eapMethod,omitempty"`
+	IMSIPv4     []string                  `json:"imsIpv4,omitempty"`
+	IMSIPv6     []string                  `json:"imsIpv6,omitempty"`
+	PCSCFv4     []string                  `json:"pcscfIpv4,omitempty"`
+	PCSCFv6     []string                  `json:"pcscfIpv6,omitempty"`
+	DNSv4       []string                  `json:"dnsIpv4,omitempty"`
+	DNSv6       []string                  `json:"dnsIpv6,omitempty"`
+	IMS         *vowifi.IMSRegisterResult `json:"ims,omitempty"`
+	IMSError    string                    `json:"imsError,omitempty"`
+	Logs        []string                  `json:"logs"`
+	Error       string                    `json:"error,omitempty"`
 }
 
 type modemATRunner struct{ m *modem.Modem }
@@ -271,7 +273,7 @@ func (s *Service) ProbeVoWiFi(ctx context.Context, epdgOverride string, akaPrime
 		defer usim.Close(ctx)
 		logf("已打开 USIM 逻辑通道 (AID=%s)", usim.AID())
 
-		res, err := vowifi.ProbeEPDG(ctx, vowifi.ProbeConfig{
+		sa, err := vowifi.EstablishTunnel(ctx, vowifi.ProbeConfig{
 			EPDGIP:   epdgIP,
 			Identity: id,
 			SIM:      usim,
@@ -284,6 +286,7 @@ func (s *Service) ProbeVoWiFi(ctx context.Context, epdgOverride string, akaPrime
 		if err != nil {
 			return err
 		}
+		res := sa.Result
 
 		report.OK = true
 		report.EPDGIP = res.EPDGIP.String()
@@ -299,6 +302,31 @@ func (s *Service) ProbeVoWiFi(ctx context.Context, epdgOverride string, akaPrime
 		report.DNSv6 = ipStrings(res.DNSv6)
 		logf("VoWiFi ePDG 建链成功！认证=%s, IMS IPv4=%v, IMS IPv6=%v, P-CSCF v4=%v, P-CSCF v6=%v",
 			report.EAPMethod, report.IMSIPv4, report.IMSIPv6, report.PCSCFv4, report.PCSCFv6)
+
+		// Phase 2: Bring up user-space ESP tunnel and attempt IMS SIP REGISTER.
+		tun, err := vowifi.NewESPTunnel(sa, func(format string, args ...any) {
+			logf("[ESP] "+format, args...)
+		})
+		if err != nil {
+			_ = sa.Close()
+			report.IMSError = err.Error()
+			logf("[ESP] 启动失败: %v", err)
+			return nil
+		}
+		defer tun.Close()
+
+		imsID := vowifi.ReadIMSIdentity(ctx, at, id)
+		logf("[IMS] 身份 (%s): IMPI=%s, Domain=%s", imsID.Source, imsID.IMPI, imsID.Domain)
+		imsCtx, imsCancel := context.WithTimeout(ctx, 20*time.Second)
+		defer imsCancel()
+		imsRes, imsErr := vowifi.ProbeIMSRegister(imsCtx, tun, imsID, usim, func(format string, args ...any) {
+			logf("[IMS] "+format, args...)
+		})
+		report.IMS = imsRes
+		if imsErr != nil {
+			report.IMSError = imsErr.Error()
+			logf("[IMS] 注册未通过: %v", imsErr)
+		}
 		return nil
 	})
 	if err != nil {

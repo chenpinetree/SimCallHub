@@ -201,9 +201,61 @@ type ikeKeys struct {
 	skPr []byte
 }
 
+// EstablishedSA holds a live IKEv2 + Child SA ESP session ready for user-space packet encapsulation.
+type EstablishedSA struct {
+	Result     *TunnelResult
+	Conn       *net.UDPConn
+	RemoteAddr *net.UDPAddr
+	UseNATT    bool
+
+	SPIi   [8]byte
+	SPIr   [8]byte
+	MsgID  uint32
+	Suite  ikeSuite
+	Keys   ikeKeys
+
+	ESPConfig ESPKeys
+}
+
+// Close sends a polite IKEv2 INFORMATIONAL DELETE for the IKE SA and closes the UDP socket.
+func (sa *EstablishedSA) Close() error {
+	if sa == nil || sa.Conn == nil {
+		return nil
+	}
+	sa.MsgID++
+	if delRaw, err := marshalEncryptedIKE(sa.SPIi, sa.SPIr, ikeExchInformational, ikeFlagInitiator, sa.MsgID, sa.Suite, sa.Keys.skEi, sa.Keys.skAi, []ikePayload{
+		{typ: plDelete, body: []byte{protoIKE, 0, 0, 0}},
+	}); err == nil {
+		_ = sendIKE(sa.Conn, sa.RemoteAddr, sa.UseNATT, delRaw)
+	}
+	return sa.Conn.Close()
+}
+
+// ESPKeys holds the derived RFC 7296 §2.17 Child SA ESP keys and algorithms.
+type ESPKeys struct {
+	LocalSPI   uint32
+	RemoteSPI  uint32
+	EncrKeyLen int    // 16 or 32
+	IntegID    uint16 // integHMACSHA196 or integHMACSHA256128
+	EncrOut    []byte // Initiator -> Responder
+	IntegOut   []byte
+	EncrIn     []byte // Responder -> Initiator
+	IntegIn    []byte
+}
+
 // ProbeEPDG executes a full IKE_SA_INIT + IKE_AUTH (EAP-AKA / EAP-AKA') handshake
-// with the carrier ePDG and returns the assigned IMS IP and P-CSCF addresses.
+// with the carrier ePDG, returns the assigned IMS IP and P-CSCF addresses, and closes the SA.
 func ProbeEPDG(ctx context.Context, cfg ProbeConfig) (*TunnelResult, error) {
+	sa, err := EstablishTunnel(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer sa.Close()
+	return sa.Result, nil
+}
+
+// EstablishTunnel completes IKE_SA_INIT + IKE_AUTH and returns a live EstablishedSA with ESP keys.
+func EstablishTunnel(ctx context.Context, cfg ProbeConfig) (*EstablishedSA, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 20 * time.Second
 	}
@@ -212,7 +264,7 @@ func ProbeEPDG(ctx context.Context, cfg ProbeConfig) (*TunnelResult, error) {
 		logf = func(string, ...any) {}
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	handshakeCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 
 	// Bind local UDP socket (ephemeral port -> NAT-T friendly).
@@ -224,7 +276,12 @@ func ProbeEPDG(ctx context.Context, cfg ProbeConfig) (*TunnelResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bind local UDP socket: %w", err)
 	}
-	defer conn.Close()
+	closeOnErr := true
+	defer func() {
+		if closeOnErr {
+			_ = conn.Close()
+		}
+	}()
 
 	remote500 := &net.UDPAddr{IP: cfg.EPDGIP, Port: 500}
 	remote4500 := &net.UDPAddr{IP: cfg.EPDGIP, Port: 4500}
@@ -268,7 +325,7 @@ func ProbeEPDG(ctx context.Context, cfg ProbeConfig) (*TunnelResult, error) {
 		initReqRaw = marshalIKEMessage(spiI, [8]byte{}, ikeExchSAInit, ikeFlagInitiator, 0, pls)
 
 		logf("-> IKE_SA_INIT (attempt %d, DH group %d) to %s", attempt+1, dhGroup, remote500)
-		respRaw, err := sendRecvIKE(ctx, conn, remote500, false, initReqRaw, 0)
+		respRaw, err := sendRecvIKE(handshakeCtx, conn, remote500, false, initReqRaw, 0)
 		if err != nil {
 			return nil, fmt.Errorf("IKE_SA_INIT failed: %w", err)
 		}
@@ -354,7 +411,7 @@ func ProbeEPDG(ctx context.Context, cfg ProbeConfig) (*TunnelResult, error) {
 		return nil, err
 	}
 	logf("-> IKE_AUTH #%d (IDi=%s, IDr=ims, CP=IMS+P-CSCF)", msgID, idiStr)
-	respInner, err := sendRecvEncryptedIKE(ctx, conn, targetAddr, useNATT, auth1Raw, msgID, suite, keys.skEr, keys.skAr)
+	respInner, err := sendRecvEncryptedIKE(handshakeCtx, conn, targetAddr, useNATT, auth1Raw, msgID, suite, keys.skEr, keys.skAr)
 	if err != nil {
 		return nil, fmt.Errorf("IKE_AUTH #%d failed: %w", msgID, err)
 	}
@@ -396,7 +453,7 @@ func ProbeEPDG(ctx context.Context, cfg ProbeConfig) (*TunnelResult, error) {
 				return nil, err
 			}
 			logf("-> IKE_AUTH #%d (final AUTH with MSK)", msgID)
-			finalPayloads, err = sendRecvEncryptedIKE(ctx, conn, targetAddr, useNATT, authFinalRaw, msgID, suite, keys.skEr, keys.skAr)
+			finalPayloads, err = sendRecvEncryptedIKE(handshakeCtx, conn, targetAddr, useNATT, authFinalRaw, msgID, suite, keys.skEr, keys.skAr)
 			if err != nil {
 				return nil, fmt.Errorf("final IKE_AUTH failed: %w", err)
 			}
@@ -406,7 +463,7 @@ func ProbeEPDG(ctx context.Context, cfg ProbeConfig) (*TunnelResult, error) {
 			return nil, errors.New("ePDG returned EAP-Failure")
 		}
 
-		eapResp, err := eapSess.HandleRequest(ctx, eapPkt)
+		eapResp, err := eapSess.HandleRequest(handshakeCtx, eapPkt)
 		if err != nil {
 			return nil, fmt.Errorf("handle EAP request: %w", err)
 		}
@@ -418,7 +475,7 @@ func ProbeEPDG(ctx context.Context, cfg ProbeConfig) (*TunnelResult, error) {
 			return nil, err
 		}
 		logf("-> IKE_AUTH #%d (EAP response, %d bytes)", msgID, len(eapResp))
-		respInner, err = sendRecvEncryptedIKE(ctx, conn, targetAddr, useNATT, nextRaw, msgID, suite, keys.skEr, keys.skAr)
+		respInner, err = sendRecvEncryptedIKE(handshakeCtx, conn, targetAddr, useNATT, nextRaw, msgID, suite, keys.skEr, keys.skAr)
 		if err != nil {
 			return nil, fmt.Errorf("IKE_AUTH #%d failed: %w", msgID, err)
 		}
@@ -451,22 +508,60 @@ func ProbeEPDG(ctx context.Context, cfg ProbeConfig) (*TunnelResult, error) {
 	if cp := findPayload(finalPayloads, plCP); len(cp) > 0 {
 		parseCPReply(cp, res)
 	}
+	espEncrLen := suite.encrKeyLen
+	espIntegID := suite.integID
 	if sa2 := findPayload(finalPayloads, plSA); len(sa2) >= 12 {
-		// First proposal SPI (4 bytes at offset 8..12 when SPI size == 4).
 		if sa2[6] == 4 {
 			res.RemoteSPI = binary.BigEndian.Uint32(sa2[8:12])
 		}
+		if chosenESP, err := parseChosenIKESA(sa2); err == nil {
+			espEncrLen = chosenESP.encrKeyLen
+			if chosenESP.integID != 0 {
+				espIntegID = chosenESP.integID
+			}
+		}
 	}
 
-	// Politely delete the temporary IKE SA so we don't leave a stale session on the carrier ePDG.
-	msgID++
-	if delRaw, err := marshalEncryptedIKE(spiI, spiR, ikeExchInformational, ikeFlagInitiator, msgID, suite, keys.skEi, keys.skAi, []ikePayload{
-		{typ: plDelete, body: []byte{protoIKE, 0, 0, 0}},
-	}); err == nil {
-		_ = sendIKE(conn, targetAddr, useNATT, delRaw)
-	}
+	espKeys := deriveChildESPKeys(suite, keys.skD, ni, nr, localChildSPI, res.RemoteSPI, espEncrLen, espIntegID)
+	closeOnErr = false
+	return &EstablishedSA{
+		Result:     res,
+		Conn:       conn,
+		RemoteAddr: targetAddr,
+		UseNATT:    useNATT,
+		SPIi:       spiI,
+		SPIr:       spiR,
+		MsgID:      msgID,
+		Suite:      suite,
+		Keys:       keys,
+		ESPConfig:  espKeys,
+	}, nil
+}
 
-	return res, nil
+// deriveChildESPKeys computes RFC 7296 §2.17 KEYMAT = prf+(SK_d, Ni | Nr).
+func deriveChildESPKeys(suite ikeSuite, skD, ni, nr []byte, localSPI, remoteSPI uint32, encrLen int, integID uint16) ESPKeys {
+	integLen := 32
+	if integID == integHMACSHA196 {
+		integLen = 20
+	}
+	seed := append(append([]byte(nil), ni...), nr...)
+	mat := ikePRFPlus(suite.prfHash(), skD, seed, 2*(encrLen+integLen))
+	off := 0
+	take := func(n int) []byte {
+		v := append([]byte(nil), mat[off:off+n]...)
+		off += n
+		return v
+	}
+	return ESPKeys{
+		LocalSPI:   localSPI,
+		RemoteSPI:  remoteSPI,
+		EncrKeyLen: encrLen,
+		IntegID:    integID,
+		EncrOut:    take(encrLen),
+		IntegOut:   take(integLen),
+		EncrIn:     take(encrLen),
+		IntegIn:    take(integLen),
+	}
 }
 
 // --- IKEv2 Wire Encoding & Crypto Helpers ---

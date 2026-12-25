@@ -614,6 +614,21 @@ function Metric({ label, value, unit, good }: { label: string; value: number; un
   );
 }
 
+interface IMSRegisterResult {
+  registered: boolean;
+  statusCode: number;
+  statusText: string;
+  pcscf: string;
+  impi: string;
+  impu: string;
+  domain: string;
+  identitySource: string;
+  associatedUris?: string[];
+  serviceRoutes?: string[];
+  securityServer?: string;
+  expires?: number;
+}
+
 interface VoWiFiProbeReport {
   ok: boolean;
   imsi?: string;
@@ -632,6 +647,8 @@ interface VoWiFiProbeReport {
   pcscfIpv6?: string[];
   dnsIpv4?: string[];
   dnsIpv6?: string[];
+  ims?: IMSRegisterResult;
+  imsError?: string;
   logs: string[];
   error?: string;
 }
@@ -652,7 +669,8 @@ function VoWiFiProbeCard({ d }: { d: DeviceStatus }) {
         akaPrime,
       });
       setReport(r);
-      if (r.ok) toast.ok("VoWiFi ePDG 建链成功");
+      if (r.ok && r.ims?.registered) toast.ok("VoWiFi ePDG 建链与 IMS 注册全部成功");
+      else if (r.ok) toast.ok("ePDG 建链成功（请查看 IMS 注册结果）");
       else toast.error(r.error || "VoWiFi 探测失败");
     } catch (e) {
       toast.error((e as Error).message);
@@ -665,8 +683,8 @@ function VoWiFiProbeCard({ d }: { d: DeviceStatus }) {
     <Card>
       <CardHeader
         icon={Wifi}
-        title="VoWiFi 连通性探测（Phase 1）"
-        subtitle="无需停掉容器，直接用当前 SIM 卡测试运营商 ePDG 建链与 IMS 参数获取"
+        title="VoWiFi 连通性与 IMS 注册探测（Phase 2）"
+        subtitle="无需停掉容器，直接用当前 SIM 卡测试 ePDG 建链、用户态 ESP 隧道与 IMS SIP 注册"
         action={
           <Button variant="primary" size="sm" loading={busy} disabled={!connected} onClick={runProbe}>
             开始探测
@@ -691,23 +709,42 @@ function VoWiFiProbeCard({ d }: { d: DeviceStatus }) {
 
         {report && (
           <div className="space-y-3">
-            <Alert tone={report.ok ? "ok" : "bad"} title={report.ok ? "VoWiFi ePDG 建链成功" : "VoWiFi 探测未通过"}>
-              {report.ok
-                ? `已通过 ${report.eapMethod} 与 ${report.epdgHost} (${report.epdgIp}) 完成鉴权并获取 IMS 配置。`
-                : report.error || "请查看下方探测日志。"}
+            <Alert
+              tone={!report.ok ? "bad" : report.ims?.registered ? "ok" : "warn"}
+              title={
+                !report.ok
+                  ? "VoWiFi ePDG 探测未通过"
+                  : report.ims?.registered
+                    ? "VoWiFi ePDG 建链与 IMS 注册全部成功（200 OK）"
+                    : "ePDG 建链成功，IMS 注册待适配"
+              }
+            >
+              {!report.ok
+                ? report.error || "请查看下方探测日志。"
+                : report.ims?.registered
+                  ? `已通过 ${report.eapMethod} 建链并在 ${report.ims.pcscf} 完成 IMS REGISTER（200 OK）。`
+                  : `ePDG (${report.epdgIp}) 建链成功，但 IMS 注册返回：${report.imsError || `SIP ${report.ims?.statusCode ?? "?"} ${report.ims?.statusText ?? ""}`}。`}
             </Alert>
-            <div className="grid gap-2 rounded-2xl bg-panel-2 p-3 text-xs ring-1 ring-line sm:grid-cols-2">
+            <div className="space-y-1.5 rounded-2xl bg-panel-2 p-3.5 text-xs ring-1 ring-line break-all">
               <KV label="IMSI / MCC-MNC" value={report.imsi ? `${report.imsi} (${report.mcc}-${report.mnc})` : "—"} mono />
               <KV label="ePDG 地址" value={report.epdgHost ? `${report.epdgHost}${report.epdgIp ? ` (${report.epdgIp})` : ""}` : "—"} mono />
-              <KV label="IMS IPv4" value={report.imsIpv4?.join(", ") || "—"} mono />
-              <KV label="IMS IPv6" value={report.imsIpv6?.join(", ") || "—"} mono />
-              <KV label="P-CSCF IPv4" value={report.pcscfIpv4?.join(", ") || "—"} mono />
-              <KV label="P-CSCF IPv6" value={report.pcscfIpv6?.join(", ") || "—"} mono />
+              <KV label="IMS IP" value={[...(report.imsIpv6 ?? []), ...(report.imsIpv4 ?? [])].join(", ") || "—"} mono />
+              <KV label="P-CSCF" value={[...(report.pcscfIpv6 ?? []), ...(report.pcscfIpv4 ?? [])].join(", ") || "—"} mono />
+              {report.ims && (
+                <>
+                  <KV label="IMS 身份" value={`${report.ims.impi} (${report.ims.identitySource})`} mono />
+                  <KV label="IMS 注册响应" value={report.ims.statusCode ? `SIP ${report.ims.statusCode} ${report.ims.statusText}` : "—"} mono />
+                  {report.ims.associatedUris && report.ims.associatedUris.length > 0 && (
+                    <KV label="关联号码 (P-Associated-URI)" value={report.ims.associatedUris.join(" ; ")} mono />
+                  )}
+                  {report.ims.securityServer && <KV label="Security-Server" value={report.ims.securityServer} mono />}
+                </>
+              )}
             </div>
             {report.logs?.length > 0 && (
-              <div className="scroll-thin max-h-56 overflow-y-auto rounded-2xl bg-[#05080f] p-3 font-mono text-[11.5px] leading-relaxed text-slate-300 ring-1 ring-line">
+              <div className="scroll-thin max-h-64 overflow-y-auto rounded-2xl bg-[#05080f] p-3 font-mono text-[11.5px] leading-relaxed text-slate-300 ring-1 ring-line">
                 {report.logs.map((line, i) => (
-                  <div key={i} className={line.includes("失败") || line.includes("FAILED") ? "text-rose-400" : line.includes("成功") ? "text-emerald-400" : ""}>
+                  <div key={i} className={line.includes("失败") || line.includes("未通过") || line.includes("FAILED") ? "text-rose-400" : line.includes("成功") ? "text-emerald-400" : ""}>
                     {line}
                   </div>
                 ))}

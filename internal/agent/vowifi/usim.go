@@ -47,6 +47,96 @@ type AuthResult struct {
 	AUTS        []byte
 }
 
+// IMSIdentity holds the IMPI, IMPU, and Home Domain used for IMS SIP REGISTER.
+type IMSIdentity struct {
+	IMPI   string
+	IMPU   string
+	Domain string
+	Source string // "isim" or "imsi-derived"
+}
+
+// DeriveIMSIdentity derives standard 3GPP TS 23.003 IMS identity from SIMIdentity.
+func DeriveIMSIdentity(id SIMIdentity) IMSIdentity {
+	domain := fmt.Sprintf("ims.mnc%s.mcc%s.3gppnetwork.org", id.MNC3, id.MCC)
+	return IMSIdentity{
+		IMPI:   id.IMSI + "@" + domain,
+		IMPU:   "sip:" + id.IMSI + "@" + domain,
+		Domain: domain,
+		Source: "imsi-derived",
+	}
+}
+
+// ReadIMSIdentity tries to read EF_IMPI (6F02), EF_DOMAIN (6F03), EF_IMPU (6F04)
+// from an ISIM application on the SIM, falling back to IMSI derivation if absent.
+func ReadIMSIdentity(ctx context.Context, at ATRunner, id SIMIdentity) IMSIdentity {
+	fallback := DeriveIMSIdentity(id)
+	aids := discoverAIDsByPrefix(ctx, at, ISIMAIDPrefix)
+	aids = append(aids, ISIMAIDPrefix)
+	var ch *USIMAuthenticator
+	for _, aid := range aids {
+		lines, err := at.RunAT(ctx, fmt.Sprintf(`AT+CCHO="%s"`, aid), apduTimeout)
+		if err != nil {
+			continue
+		}
+		if sid := parseCCHOSession(lines); sid >= 0 {
+			ch = &USIMAuthenticator{at: at, sessionID: sid, aid: aid}
+			break
+		}
+	}
+	if ch == nil {
+		return fallback
+	}
+	defer ch.Close(ctx)
+
+	impi := readISIMTLVString(ctx, ch, "6F02", false)
+	domain := readISIMTLVString(ctx, ch, "6F03", false)
+	impu := readISIMTLVString(ctx, ch, "6F04", true)
+	if impi == "" && domain == "" && impu == "" {
+		return fallback
+	}
+	out := fallback
+	out.Source = "isim"
+	if domain != "" {
+		out.Domain = domain
+	}
+	if impi != "" {
+		out.IMPI = impi
+	}
+	if impu != "" {
+		out.IMPU = impu
+	}
+	return out
+}
+
+// readISIMTLVString selects an ISIM EF (6F02/6F03/6F04) and reads its BER-TLV tag 0x80 string.
+func readISIMTLVString(ctx context.Context, ch *USIMAuthenticator, fid string, linearFixed bool) string {
+	// SELECT EF by file ID: 00 A4 00 04 02 <FID>
+	if _, sw, err := ch.transmit(ctx, "00A4000402"+fid, 0); err != nil || (sw != 0x9000 && (sw>>8) != 0x61) {
+		return ""
+	}
+	var raw []byte
+	var sw uint16
+	var err error
+	if linearFixed {
+		// READ RECORD #1: 00 B2 01 04 00
+		raw, sw, err = ch.transmit(ctx, "00B2010400", 0)
+	} else {
+		// READ BINARY: 00 B0 00 00 00
+		raw, sw, err = ch.transmit(ctx, "00B0000000", 0)
+	}
+	if err != nil || (sw != 0x9000 && (sw>>8) != 0x91) || len(raw) < 3 {
+		return ""
+	}
+	// Tag 0x80 <len> <ASCII URI/NAI>
+	if raw[0] == 0x80 {
+		n := int(raw[1])
+		if 2+n <= len(raw) {
+			return strings.TrimSpace(string(raw[2 : 2+n]))
+		}
+	}
+	return ""
+}
+
 // USIMAuthenticator talks to a physical SIM/eSIM inside the modem via AT+CCHO / AT+CGLA.
 type USIMAuthenticator struct {
 	at        ATRunner
@@ -193,8 +283,8 @@ func ResolveEPDG(ctx context.Context, host string) ([]net.IP, error) {
 	return out, nil
 }
 
-// discoverUSIMAIDs reads EF_DIR (0x2F00 = 12032) records via AT+CRSM to find exact USIM AIDs.
-func discoverUSIMAIDs(ctx context.Context, at ATRunner) []string {
+// discoverAIDsByPrefix reads EF_DIR (0x2F00 = 12032) records via AT+CRSM to find AIDs matching prefix.
+func discoverAIDsByPrefix(ctx context.Context, at ATRunner, prefix string) []string {
 	var aids []string
 	seen := map[string]bool{}
 	for rec := 1; rec <= 6; rec++ {
@@ -216,13 +306,18 @@ func discoverUSIMAIDs(ctx context.Context, at ATRunner) []string {
 			if err != nil {
 				continue
 			}
-			if aid := parseEFDirAID(b); aid != "" && strings.HasPrefix(aid, USIMAIDPrefix) && !seen[aid] {
+			if aid := parseEFDirAID(b); aid != "" && strings.HasPrefix(aid, prefix) && !seen[aid] {
 				seen[aid] = true
 				aids = append(aids, aid)
 			}
 		}
 	}
 	return aids
+}
+
+// discoverUSIMAIDs reads EF_DIR (0x2F00 = 12032) records via AT+CRSM to find exact USIM AIDs.
+func discoverUSIMAIDs(ctx context.Context, at ATRunner) []string {
+	return discoverAIDsByPrefix(ctx, at, USIMAIDPrefix)
 }
 
 // parseEFDirAID extracts tag 0x4F (AID) inside EF_DIR template tag 0x61.
