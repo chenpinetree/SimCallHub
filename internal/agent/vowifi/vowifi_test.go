@@ -367,15 +367,15 @@ func TestIMSRegisterCapabilityTagsAndSize(t *testing.T) {
 	reg := buildIMSRegister(ip6, 37321, 37322, imsID, "aabbccdd11223344", "11223344", 2, auth, secClient, secVerify)
 	for _, want := range []string{
 		`;audio;+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel";+g.3gpp.smsip`,
-		`Allow: INVITE,ACK,CANCEL,BYE,PRACK,UPDATE,MESSAGE,NOTIFY,OPTIONS`,
+		`Allow: INVITE,ACK,CANCEL,BYE,PRACK,UPDATE,MESSAGE,OPTIONS`,
 		`Require: sec-agree`,
 	} {
 		if !strings.Contains(reg, want) {
 			t.Fatalf("REGISTER missing %q:\n%s", want, reg)
 		}
 	}
-	// Keep REGISTER #2 compact under 1350B to avoid PPPoE MTU fragmentation.
-	if len(reg) >= 1350 {
+	// Keep REGISTER #2 compact under 1230B so double-ESP + IPv6 + IPv4 stays well below 1492B MTU.
+	if len(reg) >= 1230 {
 		t.Fatalf("REGISTER #2 payload too large: %dB", len(reg))
 	}
 

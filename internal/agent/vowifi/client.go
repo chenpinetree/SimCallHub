@@ -86,6 +86,7 @@ type Client struct {
 	fromTag       string
 	cseq          atomic.Int32
 	rpRef         atomic.Uint32
+	epdgIdx       atomic.Uint32
 	secClient     string
 	secVerify     string
 
@@ -290,7 +291,8 @@ func (c *Client) runOnce(ctx context.Context, cfg Config) error {
 		if err != nil {
 			return err
 		}
-		epdgIP = ips[0]
+		idx := int(c.epdgIdx.Add(1)-1) % len(ips)
+		epdgIP = ips[idx]
 	}
 
 	c.setStatus(func(s *Status) {
