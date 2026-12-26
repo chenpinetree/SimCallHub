@@ -1120,7 +1120,10 @@ func TestTranslateSettingsAPIAndPerModelKeys(t *testing.T) {
 	if out.ModelKeyHints["qwen3.8-livetranslate-flash-realtime"] == "" || out.ModelKeyHints["doubao-ast-2.0"] == "" {
 		t.Fatalf("expected both translate model key hints, got %+v", out.ModelKeyHints)
 	}
-	if len(out.SupportedLanguages["qwen3.8-livetranslate-flash-realtime"]) != 29 || len(out.SupportedLanguages["doubao-ast-2.0"]) != 16 {
+	if len(out.SupportedLanguages["qwen3.8-livetranslate-flash-realtime"]) != 29 || len(out.SupportedLanguages["doubao-ast-2.0"]) != 48 {
 		t.Fatalf("unexpected supportedLanguages sizes: %+v", out.SupportedLanguages)
+	}
+	if len(out.DoubaoSourceLanguages) != 59 {
+		t.Fatalf("expected 59 doubaoSourceLanguages, got %d", len(out.DoubaoSourceLanguages))
 	}
 }

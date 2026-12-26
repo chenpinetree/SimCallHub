@@ -13,16 +13,17 @@ import (
 
 type translateSettingsJSON struct {
 	translate.Config
-	Endpoint           string                                `json:"endpoint"`
-	DerivedEndpoint    string                                `json:"derivedEndpoint"`
-	WorkspaceID        string                                `json:"workspaceId"`
-	Models             []string                              `json:"models"`
-	HasOwnKey          bool                                  `json:"hasOwnKey"`
-	OwnKeyHint         string                                `json:"ownKeyHint"`
-	ModelKeyHints      map[string]string                     `json:"modelKeyHints"`
-	HasSharedKey       bool                                  `json:"hasSharedKey"`
-	SupportedLanguages map[string][]translate.LanguageOption `json:"supportedLanguages"`
-	Problem            string                                `json:"problem"`
+	Endpoint              string                                `json:"endpoint"`
+	DerivedEndpoint       string                                `json:"derivedEndpoint"`
+	WorkspaceID           string                                `json:"workspaceId"`
+	Models                []string                              `json:"models"`
+	HasOwnKey             bool                                  `json:"hasOwnKey"`
+	OwnKeyHint            string                                `json:"ownKeyHint"`
+	ModelKeyHints         map[string]string                     `json:"modelKeyHints"`
+	HasSharedKey          bool                                  `json:"hasSharedKey"`
+	SupportedLanguages    map[string][]translate.LanguageOption `json:"supportedLanguages"`
+	DoubaoSourceLanguages []translate.LanguageOption            `json:"doubaoSourceLanguages"`
+	Problem               string                                `json:"problem"`
 }
 
 type translateRequest struct {
@@ -52,12 +53,13 @@ func (s *Server) translateSettings(r *http.Request, cfg translate.Config) transl
 		}
 	}
 	out := translateSettingsJSON{
-		Config:             cfg,
-		Models:             translate.Models,
-		HasOwnKey:          cfg.APIKey != "",
-		OwnKeyHint:         keyHint(cfg.APIKey),
-		ModelKeyHints:      modelKeyHints,
-		SupportedLanguages: supportedLanguagesMap(cfg.Model),
+		Config:                cfg,
+		Models:                translate.Models,
+		HasOwnKey:             cfg.APIKey != "",
+		OwnKeyHint:            keyHint(cfg.APIKey),
+		ModelKeyHints:         modelKeyHints,
+		SupportedLanguages:    supportedLanguagesMap(cfg.Model),
+		DoubaoSourceLanguages: translate.DoubaoSourceLanguages(),
 	}
 	llm, err := s.Settings.LLM(r.Context())
 	if err != nil {
@@ -80,9 +82,20 @@ func (s *Server) translateSettings(r *http.Request, cfg translate.Config) transl
 		out.Problem = err.Error()
 	} else if cfg.Key(llm) == "" {
 		if cfg.IsDoubao() {
-			out.Problem = "还没有 API Key：请在“模型与接口”中填写火山引擎 API Key"
+			out.Problem = "还没有 API Key：请在“模型与接口”中填写豆包语音新版控制台的 API Key"
 		} else {
 			out.Problem = "还没有 API Key：请在这里填写该模型的 API Key，或在“智能分类”里配置阿里云百炼 Key"
+		}
+	} else if cfg.IsDoubao() {
+		useClone := cfg.VoiceClone || strings.TrimSpace(cfg.Voice) == ""
+		speakSrc := "zh"
+		if cfg.DefaultSpeakTarget == "zhen" {
+			speakSrc = "zhen"
+		}
+		if err := translate.ValidateDoubaoLangPair(cfg.DefaultSourceLang, cfg.DefaultListenTarget, useClone); err != nil {
+			out.Problem = err.Error()
+		} else if err := translate.ValidateDoubaoLangPair(speakSrc, cfg.DefaultSpeakTarget, useClone); err != nil {
+			out.Problem = err.Error()
 		}
 	}
 	return out
@@ -150,18 +163,19 @@ func (s *Server) getTranslateCallOptions(w http.ResponseWriter, r *http.Request)
 	}
 	st := s.translateSettings(r, cfg)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"enabled":             cfg.Enabled,
-		"model":               cfg.Model,
-		"isDoubao":            cfg.IsDoubao(),
-		"voiceClone":          cfg.VoiceClone,
-		"defaultListenTarget": cfg.DefaultListenTarget,
-		"defaultSpeakTarget":  cfg.DefaultSpeakTarget,
-		"defaultSourceLang":   cfg.DefaultSourceLang,
-		"defaultOrigVolume":   cfg.DefaultOrigVolume,
-		"defaultTransVolume":  cfg.DefaultTransVolume,
-		"showSubtitles":       cfg.ShowSubtitles,
-		"supportedLanguages":  translate.SupportedLanguages(cfg.Model),
-		"problem":             st.Problem,
+		"enabled":               cfg.Enabled,
+		"model":                 cfg.Model,
+		"isDoubao":              cfg.IsDoubao(),
+		"voiceClone":            cfg.VoiceClone,
+		"defaultListenTarget":   cfg.DefaultListenTarget,
+		"defaultSpeakTarget":    cfg.DefaultSpeakTarget,
+		"defaultSourceLang":     cfg.DefaultSourceLang,
+		"defaultOrigVolume":     cfg.DefaultOrigVolume,
+		"defaultTransVolume":    cfg.DefaultTransVolume,
+		"showSubtitles":         cfg.ShowSubtitles,
+		"supportedLanguages":    translate.SupportedLanguages(cfg.Model),
+		"doubaoSourceLanguages": translate.DoubaoSourceLanguages(),
+		"problem":               st.Problem,
 	})
 }
 

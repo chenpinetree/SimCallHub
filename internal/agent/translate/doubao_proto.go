@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"sort"
+	"strings"
 )
 
 // Pure-Go Protobuf wire encoder/decoder matching Volcengine AST 2.0 protos:
@@ -13,22 +15,26 @@ import (
 // - common/events.proto
 
 const (
-	astEventStartSession               = 100
-	astEventCancelSession              = 101
-	astEventFinishSession              = 102
-	astEventSessionStarted             = 150
-	astEventSessionCanceled            = 151
-	astEventSessionFinished            = 152
-	astEventSessionFailed              = 153
-	astEventUsageResponse              = 154
-	astEventTaskRequest                = 200
-	astEventTTSResponse                = 352
-	astEventSourceSubtitleStart        = 650
-	astEventSourceSubtitleResponse     = 651
-	astEventSourceSubtitleEnd          = 652
-	astEventTranslationSubtitleStart   = 653
-	astEventTranslationSubtitleResp    = 654
-	astEventTranslationSubtitleEnd     = 655
+	astEventStartSession             = 100
+	astEventCancelSession            = 101
+	astEventFinishSession            = 102
+	astEventSessionStarted           = 150
+	astEventSessionCanceled          = 151
+	astEventSessionFinished          = 152
+	astEventSessionFailed            = 153
+	astEventUsageResponse            = 154
+	astEventTaskRequest              = 200
+	astEventUpdateConfig             = 201
+	astEventAudioMuted               = 250
+	astEventTTSSentenceStart         = 350
+	astEventTTSSentenceEnd           = 351
+	astEventTTSResponse              = 352
+	astEventSourceSubtitleStart      = 650
+	astEventSourceSubtitleResponse   = 651
+	astEventSourceSubtitleEnd        = 652
+	astEventTranslationSubtitleStart = 653
+	astEventTranslationSubtitleResp  = 654
+	astEventTranslationSubtitleEnd   = 655
 )
 
 type astStartSessionParams struct {
@@ -42,17 +48,25 @@ type astStartSessionParams struct {
 	EnableSourceLanguageDetect bool
 	IsCustomSpeaker            bool
 	TTSResourceID              string
+	HotWords                   []string
+	Glossary                   map[string]string
+	Denoise                    bool
 }
 
 type astResponse struct {
-	SessionID  string
-	Sequence   int32
-	StatusCode int32
-	Message    string
-	Event      int32
-	Data       []byte
-	Text       string
-	SpkChg     bool
+	SessionID        string
+	Sequence         int32
+	StatusCode       int32
+	Message          string
+	Event            int32
+	Data             []byte
+	Text             string
+	StartTime        int32
+	EndTime          int32
+	SpkChg           bool
+	MutedDurationMs  int32
+	SpeakerID        string
+	DetectedLanguage string
 }
 
 func appendVarint(b []byte, v uint64) []byte {
@@ -101,9 +115,49 @@ func appendBoolField(b []byte, field int, v bool) []byte {
 	return append(b, 1)
 }
 
+func appendOptionalBoolField(b []byte, field int, v bool) []byte {
+	b = appendTag(b, field, 0)
+	if v {
+		return append(b, 1)
+	}
+	return append(b, 0)
+}
+
 func encodeRequestMeta(sessionID string) []byte {
 	// common.RequestMeta: SessionID = 6
 	return appendStringField(nil, 6, sessionID)
+}
+
+func encodeCorpus(hotWords []string, glossary map[string]string) []byte {
+	// understanding.Corpus:
+	//   repeated string hot_words_list = 9;
+	//   map<string, string> glossary_list = 10;
+	var c []byte
+	for _, w := range hotWords {
+		w = strings.TrimSpace(w)
+		if w != "" {
+			c = appendStringField(c, 9, w)
+		}
+	}
+	if len(glossary) > 0 {
+		keys := make([]string, 0, len(glossary))
+		for k := range glossary {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			kt := strings.TrimSpace(k)
+			vt := strings.TrimSpace(glossary[k])
+			if kt == "" || vt == "" {
+				continue
+			}
+			var entry []byte
+			entry = appendStringField(entry, 1, kt)
+			entry = appendStringField(entry, 2, vt)
+			c = appendBytesField(c, 10, entry)
+		}
+	}
+	return c
 }
 
 func encodeASTStartSession(p astStartSessionParams) []byte {
@@ -121,12 +175,14 @@ func encodeASTStartSession(p astStartSessionParams) []byte {
 	srcAudio = appendVarintField(srcAudio, 9, 1)
 
 	// understanding.Audio target_audio: format=4, rate=7
+	// Per official AST 2.0 doc: pcm at 16000 Hz returns 16-bit signed integer PCM.
 	var tgtAudio []byte
 	tgtAudio = appendStringField(tgtAudio, 4, "pcm")
 	tgtAudio = appendVarintField(tgtAudio, 7, 16000)
 
 	// ast.ReqParams: mode=1, source_language=2, target_language=3, speaker_id=4,
-	// speech_rate=5, enable_source_language_detect=6, is_custom_speaker=7, tts_resource_id=8
+	// speech_rate=5, enable_source_language_detect=6, is_custom_speaker=7,
+	// tts_resource_id=8, corpus=100
 	var reqParams []byte
 	reqParams = appendStringField(reqParams, 1, p.Mode)
 	reqParams = appendStringField(reqParams, 2, p.SourceLang)
@@ -138,8 +194,12 @@ func encodeASTStartSession(p astStartSessionParams) []byte {
 	reqParams = appendBoolField(reqParams, 6, p.EnableSourceLanguageDetect)
 	reqParams = appendBoolField(reqParams, 7, p.IsCustomSpeaker)
 	reqParams = appendStringField(reqParams, 8, p.TTSResourceID)
+	if corpus := encodeCorpus(p.HotWords, p.Glossary); len(corpus) > 0 {
+		reqParams = appendBytesField(reqParams, 100, corpus)
+	}
 
-	// ast.TranslateRequest: request_meta=1, event=2, user=3, source_audio=4, target_audio=5, request=6
+	// ast.TranslateRequest: request_meta=1, event=2, user=3, source_audio=4,
+	// target_audio=5, request=6, optional bool denoise=7
 	var out []byte
 	out = appendBytesField(out, 1, encodeRequestMeta(p.SessionID))
 	out = appendVarintField(out, 2, astEventStartSession)
@@ -147,6 +207,7 @@ func encodeASTStartSession(p astStartSessionParams) []byte {
 	out = appendBytesField(out, 4, srcAudio)
 	out = appendBytesField(out, 5, tgtAudio)
 	out = appendBytesField(out, 6, reqParams)
+	out = appendOptionalBoolField(out, 7, p.Denoise)
 	return out
 }
 
@@ -296,6 +357,20 @@ func decodeASTResponse(b []byte) (astResponse, error) {
 			}
 			resp.Text = string(b[m : m+int(l)])
 			b = b[m+int(l):]
+		case field == 5 && wt == 0:
+			v, m, err := consumeVarint(b)
+			if err != nil {
+				return resp, err
+			}
+			resp.StartTime = int32(v)
+			b = b[m:]
+		case field == 6 && wt == 0:
+			v, m, err := consumeVarint(b)
+			if err != nil {
+				return resp, err
+			}
+			resp.EndTime = int32(v)
+			b = b[m:]
 		case field == 7 && wt == 0:
 			v, m, err := consumeVarint(b)
 			if err != nil {
@@ -303,6 +378,27 @@ func decodeASTResponse(b []byte) (astResponse, error) {
 			}
 			resp.SpkChg = v != 0
 			b = b[m:]
+		case field == 8 && wt == 0:
+			v, m, err := consumeVarint(b)
+			if err != nil {
+				return resp, err
+			}
+			resp.MutedDurationMs = int32(v)
+			b = b[m:]
+		case field == 9 && wt == 2:
+			l, m, err := consumeVarint(b)
+			if err != nil || l > uint64(len(b)-m) {
+				return resp, errors.New("invalid speaker_id")
+			}
+			resp.SpeakerID = string(b[m : m+int(l)])
+			b = b[m+int(l):]
+		case field == 10 && wt == 2:
+			l, m, err := consumeVarint(b)
+			if err != nil || l > uint64(len(b)-m) {
+				return resp, errors.New("invalid detected_language")
+			}
+			resp.DetectedLanguage = string(b[m : m+int(l)])
+			b = b[m+int(l):]
 		default:
 			m, err := skipProtoField(b, wt)
 			if err != nil {

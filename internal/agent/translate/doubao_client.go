@@ -16,9 +16,19 @@ import (
 	"github.com/coder/websocket"
 )
 
+// doubaoChunkBytes is 80ms of 16kHz 16-bit mono PCM (16000 * 2 * 0.08).
+// Per official Volcengine Doubao AST 2.0 docs, clients should send 80ms audio
+// packets every 80ms in real-time cadence to avoid 45000081 wait-packet timeout.
+const (
+	doubaoChunkBytes    = 2560
+	doubaoPaceInterval  = 80 * time.Millisecond
+	doubaoMaxBuffered   = doubaoChunkBytes * 20 // ~1.6s cap to keep latency low
+)
+
 type doubaoStream struct {
 	ws        *websocket.Conn
 	sessionID string
+	logID     string
 	role      string
 	audioOut  chan []byte
 	subtitles chan SubtitleLine
@@ -26,11 +36,15 @@ type doubaoStream struct {
 
 	up     upsampler8To16
 	down   *decimator
-	sendMu sync.Mutex
+	bufMu  sync.Mutex
 	buf    []byte
+	writeM sync.Mutex
 
-	cancel context.CancelFunc
-	closed atomic.Bool
+	sendStop   chan struct{}
+	sendDone   chan struct{}
+	readDone   chan struct{}
+	cancel     context.CancelFunc
+	closed     atomic.Bool
 }
 
 func newUUID() string {
@@ -47,6 +61,41 @@ func newUUID() string {
 	)
 }
 
+func formatDoubaoError(status int32, msg, logID string) string {
+	var hint string
+	switch {
+	case status == 45000001:
+		hint = "请求参数无效（请检查源/目标语种组合是否至少包含中/英文，或音色配置是否正确）"
+	case status == 45000002:
+		hint = "空音频输入"
+	case status == 45000081:
+		hint = "音频发包超时（网络抖动或发包中断）"
+	case status == 45000151:
+		hint = "音频格式不正确"
+	case status == 55000031:
+		hint = "豆包服务器繁忙，请稍后重试"
+	case status >= 55000000 && status < 56000000:
+		hint = "豆包服务端内部处理错误，请稍后重试"
+	}
+	var parts []string
+	if hint != "" {
+		parts = append(parts, fmt.Sprintf("%s（%d）", hint, status))
+	} else if status != 0 {
+		parts = append(parts, fmt.Sprintf("错误码 %d", status))
+	}
+	if m := strings.TrimSpace(msg); m != "" {
+		parts = append(parts, m)
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "未知错误")
+	}
+	out := strings.Join(parts, "：")
+	if logID != "" {
+		out += fmt.Sprintf(" [LogID=%s]", logID)
+	}
+	return out
+}
+
 func openDoubaoStream(ctx context.Context, cfg Config, endpoint, apiKey string, params StreamParams) (Stream, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -57,9 +106,9 @@ func openDoubaoStream(ctx context.Context, cfg Config, endpoint, apiKey string, 
 	key = strings.TrimSpace(key)
 	appID := strings.TrimSpace(cfg.AppID)
 
-	// Support both Volcengine new-console API Key (X-Api-Key) and legacy console
-	// APP ID + Access Token (X-Api-App-Id / X-Api-App-Key + X-Api-Access-Key).
-	// Also allow pasting "APPID:AccessToken" directly into the API Key field.
+	// New Volcengine Speech console (primary): only X-Api-Key + X-Api-Resource-Id
+	// (no APP ID required). Legacy console fallback: X-Api-App-Id/Key + X-Api-Access-Key
+	// when AppID is explicitly provided (or pasted as "APPID:AccessToken").
 	if appID == "" {
 		if id, tok, ok := strings.Cut(key, ":"); ok && len(id) >= 6 && len(tok) >= 8 && !strings.ContainsAny(id, " -") {
 			appID, key = strings.TrimSpace(id), strings.TrimSpace(tok)
@@ -69,7 +118,6 @@ func openDoubaoStream(ctx context.Context, cfg Config, endpoint, apiKey string, 
 	headers := http.Header{
 		"X-Api-Resource-Id": {DoubaoResourceID},
 		"X-Api-Connect-Id":  {connID},
-		"X-Api-Request-Id":  {connID},
 	}
 	if appID != "" {
 		headers.Set("X-Api-App-Id", appID)
@@ -82,23 +130,31 @@ func openDoubaoStream(ctx context.Context, cfg Config, endpoint, apiKey string, 
 	ws, resp, err := websocket.Dial(dialCtx, endpoint, &websocket.DialOptions{
 		HTTPHeader: headers,
 	})
+	logID := ""
+	if resp != nil {
+		logID = strings.TrimSpace(resp.Header.Get("X-Tt-Logid"))
+	}
 	if err != nil {
+		logSuffix := ""
+		if logID != "" {
+			logSuffix = fmt.Sprintf(" [LogID=%s]", logID)
+		}
 		if resp != nil && resp.Body != nil {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
 			text := strings.TrimSpace(string(body))
 			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 				if appID == "" {
-					return nil, fmt.Errorf("连接豆包同声传译接口失败（%d）：%s。请确认填写的是「豆包语音新版控制台 → API Key 管理」中的 API Key（非火山方舟 Ark Key），且所属项目已开通「豆包同声传译大模型」；若使用旧版控制台的 Access Token，请同时填写对应的 APP ID", resp.StatusCode, text)
+					return nil, fmt.Errorf("连接豆包同声传译 2.0 失败（%d）：%s%s。请确认填写的是「豆包语音新版控制台 → API Key 管理」中的 API Key（非火山方舟 Ark Key），且对应项目已开通「同声传译 2.0」", resp.StatusCode, text, logSuffix)
 				}
-				return nil, fmt.Errorf("连接豆包同声传译接口失败（%d）：%s。请确认 APP ID 与 Access Token 正确，且该应用已开通「豆包同声传译大模型」", resp.StatusCode, text)
+				return nil, fmt.Errorf("连接豆包同声传译 2.0 失败（%d）：%s%s。请确认旧版控制台的 APP ID 与 Access Token 正确，且该应用已开通「同声传译 2.0」", resp.StatusCode, text, logSuffix)
 			}
 			if text != "" {
-				return nil, fmt.Errorf("连接豆包同声传译接口失败（%d）：%s", resp.StatusCode, text)
+				return nil, fmt.Errorf("连接豆包同声传译 2.0 失败（%d）：%s%s", resp.StatusCode, text, logSuffix)
 			}
-			return nil, fmt.Errorf("连接豆包同声传译接口失败（%d）", resp.StatusCode)
+			return nil, fmt.Errorf("连接豆包同声传译 2.0 失败（%d）%s", resp.StatusCode, logSuffix)
 		}
-		return nil, fmt.Errorf("连接豆包同声传译接口失败：%w", err)
+		return nil, fmt.Errorf("连接豆包同声传译 2.0 失败：%w%s", err, logSuffix)
 	}
 	ws.SetReadLimit(8 << 20)
 
@@ -106,25 +162,34 @@ func openDoubaoStream(ctx context.Context, cfg Config, endpoint, apiKey string, 
 	s := &doubaoStream{
 		ws:        ws,
 		sessionID: newUUID(),
+		logID:     logID,
 		role:      params.Role,
 		audioOut:  make(chan []byte, 128),
 		subtitles: make(chan SubtitleLine, 64),
 		errc:      make(chan error, 1),
 		down:      newDecimator(16000),
+		sendStop:  make(chan struct{}),
+		sendDone:  make(chan struct{}),
+		readDone:  make(chan struct{}),
 		cancel:    runCancel,
 	}
 
 	if err := s.startSession(ctx, cfg, params); err != nil {
-		_ = s.Close()
+		close(s.sendDone)
+		close(s.readDone)
+		_ = s.ws.Close(websocket.StatusNormalClosure, "")
+		s.cancel()
 		return nil, err
 	}
 
+	go s.sendLoop(runCtx)
 	go s.readLoop(runCtx)
 	return s, nil
 }
 
 func (s *doubaoStream) startSession(ctx context.Context, cfg Config, params StreamParams) error {
 	srcLang := strings.TrimSpace(params.SourceLang)
+	tgtLang := strings.TrimSpace(params.TargetLang)
 	if srcLang == "" {
 		if params.Role == "me" {
 			srcLang = "zh"
@@ -132,9 +197,20 @@ func (s *doubaoStream) startSession(ctx context.Context, cfg Config, params Stre
 			srcLang = "auto"
 		}
 	}
+	if tgtLang == "" {
+		if params.Role == "me" {
+			tgtLang = "en"
+		} else {
+			tgtLang = "zh"
+		}
+	}
+	// Official zhen mode: source_language and target_language must both be "zhen".
+	if srcLang == "zhen" || tgtLang == "zhen" {
+		srcLang, tgtLang = "zhen", "zhen"
+	}
 	// Per Doubao AST 2.0 doc: when source_language="auto", target_language only
 	// supports "zh" or "en". If target is neither, default source to "zh"/"en".
-	if srcLang == "auto" && params.TargetLang != "zh" && params.TargetLang != "en" {
+	if srcLang == "auto" && tgtLang != "zh" && tgtLang != "en" {
 		if params.Role == "me" {
 			srcLang = "zh"
 		} else {
@@ -142,20 +218,31 @@ func (s *doubaoStream) startSession(ctx context.Context, cfg Config, params Stre
 		}
 	}
 
+	useVoiceClone := cfg.VoiceClone || strings.TrimSpace(cfg.Voice) == ""
+	if err := ValidateDoubaoLangPair(srcLang, tgtLang, useVoiceClone); err != nil {
+		return err
+	}
+
 	startReq := astStartSessionParams{
 		SessionID:                  s.sessionID,
 		UID:                        "simcallhub",
 		Mode:                       "s2s",
 		SourceLang:                 srcLang,
-		TargetLang:                 params.TargetLang,
+		TargetLang:                 tgtLang,
 		SpeechRate:                 int32(cfg.SpeechRate),
 		EnableSourceLanguageDetect: true,
+		HotWords:                   cfg.HotWords,
+		Glossary:                   cfg.Phrases,
+		Denoise:                    cfg.Denoise,
 	}
-	if !cfg.VoiceClone && strings.TrimSpace(cfg.Voice) != "" {
+	if !useVoiceClone {
 		startReq.SpeakerID = strings.TrimSpace(cfg.Voice)
 		startReq.TTSResourceID = strings.TrimSpace(cfg.TTSResourceID)
 		if startReq.TTSResourceID == "" {
 			startReq.TTSResourceID = "seed-tts-2.0"
+		}
+		if strings.HasPrefix(strings.ToLower(startReq.TTSResourceID), "seed-icl-") {
+			startReq.IsCustomSpeaker = true
 		}
 	}
 
@@ -171,6 +258,9 @@ func (s *doubaoStream) startSession(ctx context.Context, cfg Config, params Stre
 	for {
 		mt, frame, err := s.ws.Read(rctx)
 		if err != nil {
+			if s.logID != "" {
+				return fmt.Errorf("等待豆包同传会话就绪失败：%w [LogID=%s]", err, s.logID)
+			}
 			return fmt.Errorf("等待豆包同传会话就绪失败：%w", err)
 		}
 		if mt != websocket.MessageBinary && mt != websocket.MessageText {
@@ -184,11 +274,7 @@ func (s *doubaoStream) startSession(ctx context.Context, cfg Config, params Stre
 		case astEventSessionStarted:
 			return nil
 		case astEventSessionFailed, astEventSessionCanceled:
-			msg := resp.Message
-			if msg == "" {
-				msg = fmt.Sprintf("status=%d", resp.StatusCode)
-			}
-			return fmt.Errorf("豆包同传会话初始化失败：%s", msg)
+			return fmt.Errorf("豆包同传会话初始化失败：%s", formatDoubaoError(resp.StatusCode, resp.Message, s.logID))
 		}
 	}
 }
@@ -197,35 +283,79 @@ func (s *doubaoStream) SendPCM8k(pcm []byte) error {
 	if s.closed.Load() || len(pcm) == 0 {
 		return nil
 	}
-	s.sendMu.Lock()
-	defer s.sendMu.Unlock()
+	s.bufMu.Lock()
+	defer s.bufMu.Unlock()
 	if s.closed.Load() {
 		return errors.New("stream closed")
 	}
 	up := s.up.process(pcm)
 	s.buf = append(s.buf, up...)
-	// Per Doubao AST 2.0 PDF: recommend 80ms chunks (2560 bytes at 16kHz PCM16).
-	const chunkBytes = 2560
-	for len(s.buf) >= chunkBytes {
-		chunk := s.buf[:chunkBytes]
-		s.buf = append(s.buf[:0], s.buf[chunkBytes:]...)
-		frame := encodeASTAudioChunk(s.sessionID, chunk)
-		wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := s.ws.Write(wctx, websocket.MessageBinary, frame)
-		cancel()
-		if err != nil {
-			return err
-		}
+	if len(s.buf) > doubaoMaxBuffered {
+		s.buf = append(s.buf[:0], s.buf[len(s.buf)-doubaoMaxBuffered:]...)
 	}
 	return nil
 }
 
+// sendLoop paces outgoing 16kHz PCM audio strictly at 80ms (2560-byte) intervals,
+// padding with silence whenever microphone/modem frames pause (e.g. muted mic),
+// so Volcengine AST 2.0 never disconnects with 45000081 wait-packet timeout.
+func (s *doubaoStream) sendLoop(ctx context.Context) {
+	defer close(s.sendDone)
+	ticker := time.NewTicker(doubaoPaceInterval)
+	defer ticker.Stop()
+
+	chunk := make([]byte, doubaoChunkBytes)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.sendStop:
+			return
+		case <-ticker.C:
+			if s.closed.Load() {
+				return
+			}
+			s.bufMu.Lock()
+			n := copy(chunk, s.buf)
+			if n > 0 {
+				s.buf = append(s.buf[:0], s.buf[n:]...)
+			}
+			s.bufMu.Unlock()
+			if n < doubaoChunkBytes {
+				clear(chunk[n:])
+			}
+
+			frame := encodeASTAudioChunk(s.sessionID, chunk)
+			s.writeM.Lock()
+			if s.closed.Load() {
+				s.writeM.Unlock()
+				return
+			}
+			wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := s.ws.Write(wctx, websocket.MessageBinary, frame)
+			cancel()
+			s.writeM.Unlock()
+			if err != nil {
+				if !s.closed.Load() {
+					select {
+					case s.errc <- err:
+					default:
+					}
+				}
+				return
+			}
+		}
+	}
+}
+
 func (s *doubaoStream) readLoop(ctx context.Context) {
+	defer close(s.readDone)
 	defer close(s.audioOut)
 	defer close(s.subtitles)
 	defer close(s.errc)
 
 	var curOrig, curTrans strings.Builder
+	var curDetectedLang string
 	emitSub := func(final bool) {
 		orig := strings.TrimSpace(curOrig.String())
 		trans := strings.TrimSpace(curTrans.String())
@@ -233,11 +363,12 @@ func (s *doubaoStream) readLoop(ctx context.Context) {
 			return
 		}
 		line := SubtitleLine{
-			Role:       s.role,
-			Original:   orig,
-			Translated: trans,
-			Final:      final,
-			At:         time.Now(),
+			Role:         s.role,
+			Original:     orig,
+			Translated:   trans,
+			DetectedLang: curDetectedLang,
+			Final:        final,
+			At:           time.Now(),
 		}
 		select {
 		case s.subtitles <- line:
@@ -246,6 +377,7 @@ func (s *doubaoStream) readLoop(ctx context.Context) {
 		if final {
 			curOrig.Reset()
 			curTrans.Reset()
+			curDetectedLang = ""
 		}
 	}
 
@@ -269,12 +401,8 @@ func (s *doubaoStream) readLoop(ctx context.Context) {
 		}
 		switch resp.Event {
 		case astEventSessionFailed, astEventSessionCanceled:
-			msg := resp.Message
-			if msg == "" {
-				msg = fmt.Sprintf("豆包同传异常结束（status=%d）", resp.StatusCode)
-			}
 			select {
-			case s.errc <- errors.New(msg):
+			case s.errc <- errors.New(formatDoubaoError(resp.StatusCode, resp.Message, s.logID)):
 			default:
 			}
 			return
@@ -294,6 +422,7 @@ func (s *doubaoStream) readLoop(ctx context.Context) {
 			}
 		case astEventSourceSubtitleStart:
 			curOrig.Reset()
+			curDetectedLang = ""
 			if resp.Text != "" {
 				curOrig.WriteString(resp.Text)
 				emitSub(false)
@@ -307,6 +436,9 @@ func (s *doubaoStream) readLoop(ctx context.Context) {
 			if resp.Text != "" {
 				curOrig.Reset()
 				curOrig.WriteString(resp.Text)
+			}
+			if resp.DetectedLanguage != "" {
+				curDetectedLang = resp.DetectedLanguage
 			}
 			emitSub(false)
 		case astEventTranslationSubtitleStart:
@@ -338,9 +470,20 @@ func (s *doubaoStream) Close() error {
 	if s.closed.Swap(true) {
 		return nil
 	}
+	close(s.sendStop)
+	<-s.sendDone
+
+	s.writeM.Lock()
 	wctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	_ = s.ws.Write(wctx, websocket.MessageBinary, encodeASTFinishSession(s.sessionID))
 	cancel()
+	s.writeM.Unlock()
+
+	// Briefly wait for server SessionFinished(152) per official protocol lifecycle.
+	select {
+	case <-s.readDone:
+	case <-time.After(300 * time.Millisecond):
+	}
 	s.cancel()
 	return s.ws.Close(websocket.StatusNormalClosure, "")
 }

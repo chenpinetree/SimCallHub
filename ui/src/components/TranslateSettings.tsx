@@ -1,19 +1,26 @@
 import clsx from "clsx";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, CheckCircle2, Cpu, FlaskConical, Languages, Mic2, Save, ShieldAlert } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, ChevronRight, Cpu, FlaskConical, Languages, Mic2, Save, ShieldAlert } from "lucide-react";
 import { api, type TranslateConfig, type TranslateLanguage, type TranslateSettings } from "../lib/api";
 import { Alert, Button, Card, CardBody, CardHeader, Collapsible, Field, Input, Segmented, Select, Spinner, Switch, Textarea, useToast } from "./ui";
 
 const models = [
   { id: "qwen3.8-livetranslate-flash-realtime", name: "Qwen3.8 LiveTranslate", note: "阿里云百炼 · 自动识别 60 种语言，支持 29 种语音输出与实时声音复刻" },
-  { id: "doubao-ast-2.0", name: "豆包同声传译 2.0", note: "火山引擎 · 原生 0 样本声音复刻，支持 16 种语种超低延迟双向同传" },
+  { id: "doubao-ast-2.0", name: "豆包同声传译 2.0", note: "火山引擎 · 48 语种 + 9 种方言 · S2S 16 语种 0 样本实时声音复刻 · 支持中英互译与热词术语" },
 ];
 
 const qwenVoices = [
   { id: "Tina", name: "Tina 甜甜（温暖女声 · 默认）" },
   { id: "Cherry", name: "Cherry 芊悦（清亮女声）" },
   { id: "Nofish", name: "Nofish 不吃鱼（个性音色）" },
+];
+
+const doubaoTTSResources = [
+  { id: "seed-tts-2.0", name: "语音合成 2.0 精品音色（seed-tts-2.0）" },
+  { id: "seed-tts-1.0", name: "语音合成 1.0 精品音色（seed-tts-1.0）" },
+  { id: "seed-icl-2.0", name: "声音复刻 2.0 音色（seed-icl-2.0 · 自动启用复刻标记）" },
+  { id: "seed-icl-1.0", name: "声音复刻 1.0 音色（seed-icl-1.0 · 自动启用复刻标记）" },
 ];
 
 const QWEN_BEIJING_PUBLIC = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime";
@@ -62,6 +69,22 @@ function textToPhrases(text: string): Record<string, string> {
   return out;
 }
 
+function hotWordsToText(words?: string[]): string {
+  return (words ?? []).join("\n");
+}
+
+function textToHotWords(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of text.split(/[\r\n,，]+/)) {
+    const w = part.trim();
+    if (!w || seen.has(w)) continue;
+    seen.add(w);
+    out.push(w);
+  }
+  return out;
+}
+
 const fields = (d: TranslateConfig): TranslateConfig => ({
   enabled: d.enabled ?? false,
   model: d.model || "qwen3.8-livetranslate-flash-realtime",
@@ -71,8 +94,9 @@ const fields = (d: TranslateConfig): TranslateConfig => ({
   voiceClone: d.voiceClone ?? true,
   cloneFrequency: d.cloneFrequency === "always" ? "always" : "once",
   voice: d.voice || "Cherry",
-  ttsResourceId: d.ttsResourceId || "",
+  ttsResourceId: d.ttsResourceId || "seed-tts-2.0",
   speechRate: d.speechRate ?? 0,
+  denoise: d.denoise ?? true,
   defaultListenTarget: d.defaultListenTarget || "zh",
   defaultSpeakTarget: d.defaultSpeakTarget || "en",
   defaultSourceLang: d.defaultSourceLang || "auto",
@@ -80,6 +104,7 @@ const fields = (d: TranslateConfig): TranslateConfig => ({
   defaultTransVolume: d.defaultTransVolume ?? 1.0,
   showSubtitles: d.showSubtitles ?? true,
   phrases: d.phrases ? { ...d.phrases } : {},
+  hotWords: d.hotWords ? [...d.hotWords] : [],
 });
 
 export function TranslateSection() {
@@ -91,7 +116,9 @@ export function TranslateSection() {
   const [mode, setMode] = useState<EndpointMode>("auto");
   const [workspace, setWorkspace] = useState("");
   const [customModel, setCustomModel] = useState(false);
+  const [showLegacyAuth, setShowLegacyAuth] = useState(false);
   const [phrasesText, setPhrasesText] = useState("");
+  const [hotWordsText, setHotWordsText] = useState("");
   const [busy, setBusy] = useState<"save" | "test" | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -102,7 +129,9 @@ export function TranslateSection() {
       setMode(endpointMode(f.url));
       setWorkspace(f.url.match(regionURL)?.[1] ?? data.workspaceId ?? "");
       setCustomModel(!models.some((m) => m.id === f.model));
+      setShowLegacyAuth(!!f.appId);
       setPhrasesText(phrasesToText(f.phrases));
+      setHotWordsText(hotWordsToText(f.hotWords));
     }
   }, [data, form]);
 
@@ -120,10 +149,18 @@ export function TranslateSection() {
   };
 
   const isDoubao = isDoubaoModel(form.model);
-  const langs: TranslateLanguage[] =
+  const allLangs: TranslateLanguage[] =
     data.supportedLanguages?.[form.model] ??
     data.supportedLanguages?.[isDoubao ? "doubao-ast-2.0" : "qwen3.8-livetranslate-flash-realtime"] ??
     [];
+  const doubaoSources: TranslateLanguage[] = data.doubaoSourceLanguages ?? [];
+  const doubaoAutoModes = doubaoSources.filter((l) => l.code === "auto" || l.code === "zhen");
+  const doubaoCloneLangs = allLangs.filter((l) => l.voiceClone);
+  const doubaoExtraLangs = allLangs.filter((l) => !l.voiceClone);
+  const doubaoDialects = doubaoSources.filter((l) => l.dialect);
+
+  // Target language list respects Doubao S2S zero-shot voice-cloning 16-language limit.
+  const targetLangs = isDoubao && form.voiceClone ? doubaoCloneLangs : allLangs;
 
   const pickModel = (model: string) => {
     const nextIsDoubao = isDoubaoModel(model);
@@ -134,12 +171,23 @@ export function TranslateSection() {
     setMode(endpointMode(restoredUrl));
     setWorkspace(restoredUrl.match(regionURL)?.[1] ?? "");
 
-    const nextLangs =
+    const nextAllLangs =
       data.supportedLanguages?.[model] ??
       data.supportedLanguages?.[nextIsDoubao ? "doubao-ast-2.0" : "qwen3.8-livetranslate-flash-realtime"] ??
-      langs;
-    const speakTarget = nextLangs.some((l) => l.code === form.defaultSpeakTarget) ? form.defaultSpeakTarget : nextLangs[0]?.code || "en";
-    const listenTarget = nextLangs.some((l) => l.code === form.defaultListenTarget) ? form.defaultListenTarget : "zh";
+      allLangs;
+    const nextTargets = nextIsDoubao && form.voiceClone ? nextAllLangs.filter((l) => l.voiceClone) : nextAllLangs;
+    const speakTarget =
+      form.defaultSpeakTarget === "zhen" && nextIsDoubao
+        ? "zhen"
+        : nextTargets.some((l) => l.code === form.defaultSpeakTarget)
+          ? form.defaultSpeakTarget
+          : nextTargets.find((l) => l.code === "en")?.code || nextTargets[0]?.code || "en";
+    const listenTarget =
+      form.defaultListenTarget === "zhen" && nextIsDoubao
+        ? "zhen"
+        : nextTargets.some((l) => l.code === form.defaultListenTarget)
+          ? form.defaultListenTarget
+          : "zh";
     set({
       model,
       url: restoredUrl,
@@ -148,6 +196,19 @@ export function TranslateSection() {
       defaultListenTarget: listenTarget,
       voice: nextIsDoubao ? "" : form.voice || "Cherry",
     });
+  };
+
+  const toggleVoiceClone = (v: boolean) => {
+    const patch: Partial<TranslateConfig> = { voiceClone: v };
+    if (isDoubao && v) {
+      if (form.defaultListenTarget !== "zhen" && !doubaoCloneLangs.some((l) => l.code === form.defaultListenTarget)) {
+        patch.defaultListenTarget = "zh";
+      }
+      if (form.defaultSpeakTarget !== "zhen" && !doubaoCloneLangs.some((l) => l.code === form.defaultSpeakTarget)) {
+        patch.defaultSpeakTarget = "en";
+      }
+    }
+    set(patch);
   };
 
   const rawDerived = (data.derivedEndpoint || "").split("?")[0];
@@ -185,6 +246,7 @@ export function TranslateSection() {
     return {
       ...form,
       phrases: textToPhrases(phrasesText),
+      hotWords: textToHotWords(hotWordsText),
       modelUrls: { ...(form.modelUrls ?? {}), [form.model]: form.url },
       apiKey: currentApiKey === null ? undefined : currentApiKey,
       modelApiKeys: Object.keys(editedKeys).length > 0 ? editedKeys : undefined,
@@ -193,7 +255,7 @@ export function TranslateSection() {
 
   const dirty =
     Object.values(modelApiKeys).some((v) => v !== null) ||
-    JSON.stringify({ ...form, phrases: textToPhrases(phrasesText) }) !== JSON.stringify(fields(data));
+    JSON.stringify({ ...form, phrases: textToPhrases(phrasesText), hotWords: textToHotWords(hotWordsText) }) !== JSON.stringify(fields(data));
 
   const save = async () => {
     setBusy("save");
@@ -203,6 +265,7 @@ export function TranslateSection() {
       qc.invalidateQueries({ queryKey: ["translate-options"] });
       setForm(fields(next));
       setPhrasesText(phrasesToText(next.phrases));
+      setHotWordsText(hotWordsToText(next.hotWords));
       setModelApiKeys({});
       toast.ok(next.enabled ? "同声翻译设置已保存" : "设置已保存");
     } catch (e) {
@@ -225,6 +288,37 @@ export function TranslateSection() {
     }
   };
 
+  const renderTargetOptions = () => {
+    if (!isDoubao) {
+      return targetLangs.map((l) => (
+        <option key={l.code} value={l.code}>
+          {l.name} ({l.code})
+        </option>
+      ));
+    }
+    return (
+      <>
+        <option value="zhen">中英文自动反转互译 (zhen)</option>
+        <optgroup label="支持实时声音复刻（16 种语种）">
+          {doubaoCloneLangs.map((l) => (
+            <option key={l.code} value={l.code}>
+              {l.name} ({l.code})
+            </option>
+          ))}
+        </optgroup>
+        {!form.voiceClone && doubaoExtraLangs.length > 0 && (
+          <optgroup label="更多语种（需指定固定音色，共 48 种）">
+            {doubaoExtraLangs.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.name} ({l.code})
+              </option>
+            ))}
+          </optgroup>
+        )}
+      </>
+    );
+  };
+
   return (
     <div className="space-y-5">
       <Card glow={form.enabled}>
@@ -242,22 +336,33 @@ export function TranslateSection() {
           )}
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="对方语音翻译为（默认听译语言）" hint="打开通话同声翻译后，默认自动识别对方语言并翻译成该语言">
-              <Select value={form.defaultListenTarget} onChange={(e) => set({ defaultListenTarget: e.target.value })}>
-                {langs.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    {l.name} ({l.code})
-                  </option>
-                ))}
+            <Field
+              label="对方语音翻译为（默认听译语言）"
+              hint={
+                isDoubao
+                  ? "开启声音复刻时支持 16 种目标语种及中英互译（zhen）；源/目语种至少一方须为中文或英文"
+                  : "打开通话同声翻译后，默认自动识别对方语言并翻译成该语言"
+              }
+            >
+              <Select
+                value={form.defaultListenTarget}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (isDoubao && v === "zhen") {
+                    set({ defaultListenTarget: "zhen", defaultSourceLang: "zhen" });
+                  } else if (isDoubao && form.defaultSourceLang === "zhen") {
+                    set({ defaultListenTarget: v, defaultSourceLang: "auto" });
+                  } else {
+                    set({ defaultListenTarget: v });
+                  }
+                }}
+              >
+                {renderTargetOptions()}
               </Select>
             </Field>
             <Field label="我方语音翻译为（默认对方语言）" hint="对方只会听到模型模仿你音色翻译后的语音，不会听到原声">
               <Select value={form.defaultSpeakTarget} onChange={(e) => set({ defaultSpeakTarget: e.target.value })}>
-                {langs.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    {l.name} ({l.code})
-                  </option>
-                ))}
+                {renderTargetOptions()}
               </Select>
             </Field>
           </div>
@@ -302,7 +407,7 @@ export function TranslateSection() {
                 : `${models.find((m) => m.id === form.model)?.name ?? form.model} · ${
                     isDoubao
                       ? mode === "auto"
-                        ? "火山引擎官方默认"
+                        ? "火山引擎官方默认（volc.service_type.10053）"
                         : "自定义地址"
                       : { auto: "跟随智能分类", "cn-beijing": "华北2（北京）", "ap-southeast-1": "新加坡（国际站）", custom: "自定义地址" }[mode]
                   }`
@@ -412,22 +517,11 @@ export function TranslateSection() {
                     className="font-mono text-xs"
                   />
                 )}
-                <p className="font-mono text-[11px] break-all text-subtle">实际连接：{effective}</p>
+                <p className="font-mono text-[11px] break-all text-subtle">
+                  实际连接：{effective}
+                  {isDoubao ? " · 资源 ID：volc.service_type.10053" : ""}
+                </p>
               </div>
-            )}
-
-            {isDoubao && !customModel && (
-              <Field
-                label="APP ID（旧版控制台鉴权选填）"
-                hint="使用「豆包语音新版控制台 → API Key 管理」的 API Key 时请留空；若使用旧版控制台的 Access Token，请在此填写对应应用的 APP ID（且需确保该应用已开通“豆包同声传译大模型”）"
-              >
-                <Input
-                  value={form.appId ?? ""}
-                  onChange={(e) => set({ appId: e.target.value.trim() })}
-                  placeholder="新版 API Key 留空；旧版控制台填写 APP ID，如 9331216694"
-                  className="font-mono"
-                />
-              </Field>
             )}
 
             <Field
@@ -437,8 +531,8 @@ export function TranslateSection() {
                   ? `已为当前模型单独保存：${currentKeyHint}。每个模型独立加密保存，切换模型互不影响。`
                   : isDoubao
                     ? form.appId
-                      ? "请填写该 APP ID 对应的旧版控制台 Access Token（请求头将使用 X-Api-App-Id + X-Api-Access-Key + X-Api-Resource-Id: volc.service_type.10053）。"
-                      : "仅用于豆包同声传译 2.0，请填写「豆包语音新版控制台 → API Key 管理」中的 API Key（注意：不是火山方舟 Ark Key，且所在项目须已开通“豆包同声传译大模型”）。"
+                      ? "正在使用旧版控制台鉴权（X-Api-App-Id + X-Api-Access-Key）；如使用新版控制台 API Key，清空下方旧版 APP ID 即可。"
+                      : "请填写「豆包语音新版控制台 → API Key 管理」中的 API Key（无需填写 APP ID，自动携带 X-Api-Resource-Id: volc.service_type.10053；请确保对应项目已开通“同声传译 2.0”）。"
                     : data.hasSharedKey
                       ? "每个模型独立保存专属 API Key（切换模型互不影响）。留空时将回退使用“智能分类”里的百炼 Key。"
                       : "每个模型独立保存专属 API Key（切换模型互不影响）。请填写该模型对应的阿里云百炼 API Key。"
@@ -455,7 +549,15 @@ export function TranslateSection() {
                     type="password"
                     value={currentApiKey ?? ""}
                     onChange={(e) => setCurrentApiKey(e.target.value)}
-                    placeholder={!isDoubao && data.hasSharedKey ? "留空：回退使用智能分类的百炼 Key" : "sk-..."}
+                    placeholder={
+                      isDoubao
+                        ? form.appId
+                          ? "填写旧版控制台 Access Token"
+                          : "填写豆包语音新版控制台 API Key"
+                        : data.hasSharedKey
+                          ? "留空：回退使用智能分类的百炼 Key"
+                          : "sk-..."
+                    }
                     className="font-mono"
                     autoComplete="off"
                   />
@@ -467,11 +569,39 @@ export function TranslateSection() {
                 </div>
               )}
             </Field>
+
+            {isDoubao && !customModel && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowLegacyAuth(!showLegacyAuth)}
+                  className="inline-flex items-center gap-1 text-xs text-muted hover:text-fg"
+                >
+                  {showLegacyAuth ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                  旧版控制台兼容（可选 APP ID，新版控制台无需填写）
+                </button>
+                {showLegacyAuth && (
+                  <div className="mt-2 rounded-2xl bg-panel-2 p-3 ring-1 ring-line">
+                    <Field
+                      label="旧版控制台 APP ID（留空则使用新版 X-Api-Key）"
+                      hint="仅在使用火山引擎旧版语音控制台 Access Token 鉴权时填写；使用新版控制台 API Key 时请保持留空"
+                    >
+                      <Input
+                        value={form.appId ?? ""}
+                        onChange={(e) => set({ appId: e.target.value.trim() })}
+                        placeholder="新版控制台请留空；旧版控制台填写应用 APP ID"
+                        className="font-mono"
+                      />
+                    </Field>
+                  </div>
+                )}
+              </div>
+            )}
           </Collapsible>
 
           <Collapsible
             icon={Mic2}
-            title="音色复刻与语种特性"
+            title="音色复刻、语种与词典"
             subtitle={form.voiceClone ? "实时声音复刻已开启（模仿说话者音色）" : `使用固定音色：${form.voice || "默认"}`}
           >
             <div className="flex items-start justify-between gap-4">
@@ -479,11 +609,11 @@ export function TranslateSection() {
                 <p className="text-sm font-medium">实时模仿说话者音色（声音复刻）</p>
                 <p className="mt-0.5 text-xs text-muted">
                   {isDoubao
-                    ? "豆包同声传译 2.0 默认在 S2S 模式下实时 0 样本复刻说话人音色（支持 16 种目标语种）"
-                    : "千问支持从通话语音中实时提取并复刻说话人音色（单人通话推荐“提取一次”，多人交替推荐“每次更新”）"}
+                    ? "豆包同声传译 2.0 在 S2S 模式下不指定音色即自动零样本实时复刻原说话人音色（支持 16 种目标语种）；关闭后可指定固定音色支持 48 种语种"
+                    : "千问支持从通话语音中实时提取并复刻说话人音色（单人通话推荐“首次提取”，多人交替推荐“每次更新”）"}
                 </p>
               </div>
-              <Switch checked={form.voiceClone} onChange={(v) => set({ voiceClone: v })} label="声音复刻" />
+              <Switch checked={form.voiceClone} onChange={toggleVoiceClone} label="声音复刻" />
             </div>
 
             {!isDoubao && form.voiceClone && (
@@ -504,11 +634,22 @@ export function TranslateSection() {
               <div className="grid gap-4 sm:grid-cols-2">
                 {isDoubao ? (
                   <>
-                    <Field label="固定音色 ID（speaker_id）" hint="关闭声音复刻时需指定火山引擎音色 ID">
-                      <Input value={form.voice} onChange={(e) => set({ voice: e.target.value.trim() })} placeholder="zh_female_..." className="font-mono" />
+                    <Field label="固定音色 ID（speaker_id）" hint="填写豆包 TTS 精品音色或声音复刻音色 ID，如 zh_female_vv_uranus_bigtts">
+                      <Input
+                        value={form.voice}
+                        onChange={(e) => set({ voice: e.target.value.trim() })}
+                        placeholder="zh_female_vv_uranus_bigtts"
+                        className="font-mono"
+                      />
                     </Field>
-                    <Field label="TTS 资源 ID" hint="如 seed-tts-2.0 / seed-tts-1.0">
-                      <Input value={form.ttsResourceId} onChange={(e) => set({ ttsResourceId: e.target.value.trim() })} placeholder="seed-tts-2.0" className="font-mono" />
+                    <Field label="音色资源 ID（tts_resource_id）" hint="选择复刻音色（seed-icl-*）时系统将自动开启 is_custom_speaker">
+                      <Select value={form.ttsResourceId || "seed-tts-2.0"} onChange={(e) => set({ ttsResourceId: e.target.value })}>
+                        {doubaoTTSResources.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))}
+                      </Select>
                     </Field>
                   </>
                 ) : (
@@ -526,32 +667,96 @@ export function TranslateSection() {
             )}
 
             {isDoubao && (
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="默认对方源语言" hint="豆包仅在源/目一方为中或英时支持中英自动识别(auto)；如对方讲日/韩/法等非中英语种请在此指定或通话中切换">
-                  <Select value={form.defaultSourceLang} onChange={(e) => set({ defaultSourceLang: e.target.value })}>
-                    <option value="auto">中英混合自动识别 (auto)</option>
-                    {langs.map((l) => (
-                      <option key={l.code} value={l.code}>
-                        {l.name} ({l.code})
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-                <Field label={`豆包输出语速（${form.speechRate}，0 为原速）`} hint="范围 -50（0.5 倍速）到 100（2.0 倍速）">
-                  <input
-                    type="range"
-                    min={-50}
-                    max={100}
-                    value={form.speechRate}
-                    onChange={(e) => set({ speechRate: Number(e.target.value) })}
-                    className="w-full accent-accent"
-                  />
-                </Field>
-              </div>
+              <>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field
+                    label="默认对方源语言"
+                    hint="支持 48 语种、9 种中文方言、中英自动识别（auto）及中英反转互译（zhen）；方言与 auto 目标限中/英文"
+                  >
+                    <Select
+                      value={form.defaultSourceLang}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (v === "zhen") {
+                          set({ defaultSourceLang: "zhen", defaultListenTarget: "zhen" });
+                        } else if (form.defaultListenTarget === "zhen") {
+                          set({ defaultSourceLang: v, defaultListenTarget: "zh" });
+                        } else {
+                          set({ defaultSourceLang: v });
+                        }
+                      }}
+                    >
+                      <optgroup label="自动与互译模式">
+                        {(doubaoAutoModes.length > 0
+                          ? doubaoAutoModes
+                          : [
+                              { code: "auto", name: "中英混合自动识别" },
+                              { code: "zhen", name: "中英文自动反转互译" },
+                            ]
+                        ).map((l) => (
+                          <option key={l.code} value={l.code}>
+                            {l.name} ({l.code})
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="常用语种（16 种）">
+                        {doubaoCloneLangs.map((l) => (
+                          <option key={l.code} value={l.code}>
+                            {l.name} ({l.code})
+                          </option>
+                        ))}
+                      </optgroup>
+                      {doubaoExtraLangs.length > 0 && (
+                        <optgroup label="更多语种（共 48 语种）">
+                          {doubaoExtraLangs.map((l) => (
+                            <option key={l.code} value={l.code}>
+                              {l.name} ({l.code})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {doubaoDialects.length > 0 && (
+                        <optgroup label="中文方言（9 种，支持译为中文/英文）">
+                          {doubaoDialects.map((l) => (
+                            <option key={l.code} value={l.code}>
+                              {l.name} ({l.code})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </Select>
+                  </Field>
+                  <Field label={`豆包输出语速（${form.speechRate}，0 为原速）`} hint="范围 -50（0.5 倍速）到 100（2.0 倍速）">
+                    <input
+                      type="range"
+                      min={-50}
+                      max={100}
+                      value={form.speechRate}
+                      onChange={(e) => set({ speechRate: Number(e.target.value) })}
+                      className="w-full accent-accent"
+                    />
+                  </Field>
+                </div>
+
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-sm font-medium">通话音频降噪（denoise）</p>
+                    <p className="mt-0.5 text-xs text-muted">开启后自动抑制电话线路底噪与环境杂音，提升识别与翻译准确度</p>
+                  </div>
+                  <Switch checked={form.denoise ?? true} onChange={(v) => set({ denoise: v })} label="音频降噪" />
+                </div>
+              </>
             )}
 
-            {!isDoubao && (
-              <Field label="专业术语 / 热词词典（可选）" hint="每行一条“原文=译文”，例如：SimCallHub=SimCallHub">
+            <div className={clsx("grid gap-4", isDoubao && "sm:grid-cols-2")}>
+              <Field
+                label="专业术语词典（可选）"
+                hint={
+                  isDoubao
+                    ? "每行一条“原文=译文”，透传至豆包 corpus.glossary_list（覆盖中↔英双向、中→多语种）"
+                    : "每行一条“原文=译文”，例如：SimCallHub=SimCallHub"
+                }
+              >
                 <Textarea
                   rows={3}
                   value={phrasesText}
@@ -560,7 +765,21 @@ export function TranslateSection() {
                   className="font-mono text-xs"
                 />
               </Field>
-            )}
+              {isDoubao && (
+                <Field
+                  label="识别热词（可选）"
+                  hint="每行一个行业词或人名，透传至豆包 corpus.hot_words_list，提升识别准确度（热词+术语合计最多 1000 条）"
+                >
+                  <Textarea
+                    rows={3}
+                    value={hotWordsText}
+                    onChange={(e) => setHotWordsText(e.target.value)}
+                    placeholder={"SimCallHub\nVoWiFi\n群晖 NAS"}
+                    className="font-mono text-xs"
+                  />
+                </Field>
+              )}
+            </div>
           </Collapsible>
 
           {testResult && (

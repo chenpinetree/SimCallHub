@@ -452,17 +452,24 @@ function CallBar({ d, c, onHangupClick }: { d: DeviceStatus; c: LiveCall; onHang
 
           <div className="space-y-2 rounded-2xl bg-panel-2 p-2.5 ring-1 ring-line">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium">听对方（自动识别语言）</span>
+              <span className="text-xs font-medium">{trOpts?.isDoubao ? "听对方（翻译为）" : "听对方（自动识别语言）"}</span>
               <select
                 className="rounded-lg bg-panel px-2 py-1 text-xs ring-1 ring-line outline-none"
                 value={tr?.listenTarget || trOpts?.defaultListenTarget || "zh"}
                 disabled={trBusy}
                 onChange={(e) => {
                   const v = e.target.value;
-                  if (tr) void callTranslate({ enabled: true, listenTarget: v, speakEnabled: tr.speakEnabled, speakTarget: tr.speakTarget, sourceLang: tr.sourceLang });
+                  if (tr) {
+                    const nextSrc = trOpts?.isDoubao && v === "zhen" ? "zhen" : tr.sourceLang === "zhen" ? "auto" : tr.sourceLang;
+                    void callTranslate({ enabled: true, listenTarget: v, speakEnabled: tr.speakEnabled, speakTarget: tr.speakTarget, sourceLang: nextSrc });
+                  }
                 }}
               >
-                {(trOpts?.supportedLanguages ?? [{ code: "zh", name: "中文（普通话）" }]).map((l) => (
+                {trOpts?.isDoubao && <option value="zhen">中英自动互译 (zhen)</option>}
+                {(trOpts?.isDoubao && trOpts.voiceClone
+                  ? (trOpts.supportedLanguages ?? []).filter((l) => l.voiceClone)
+                  : (trOpts?.supportedLanguages ?? [{ code: "zh", name: "中文（普通话）" }])
+                ).map((l) => (
                   <option key={l.code} value={l.code}>
                     译为 {l.name}
                   </option>
@@ -473,20 +480,46 @@ function CallBar({ d, c, onHangupClick }: { d: DeviceStatus; c: LiveCall; onHang
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-muted">对方语音语种</span>
                 <select
-                  className="rounded-lg bg-panel px-2 py-1 text-xs ring-1 ring-line outline-none"
+                  className="max-w-[175px] rounded-lg bg-panel px-2 py-1 text-xs ring-1 ring-line outline-none"
                   value={tr?.sourceLang || trOpts?.defaultSourceLang || "auto"}
                   disabled={trBusy}
                   onChange={(e) => {
                     const v = e.target.value;
-                    if (tr) void callTranslate({ enabled: true, listenTarget: tr.listenTarget, speakEnabled: tr.speakEnabled, speakTarget: tr.speakTarget, sourceLang: v });
+                    if (tr) {
+                      const nextListen = v === "zhen" ? "zhen" : tr.listenTarget === "zhen" ? "zh" : tr.listenTarget;
+                      void callTranslate({ enabled: true, listenTarget: nextListen, speakEnabled: tr.speakEnabled, speakTarget: tr.speakTarget, sourceLang: v });
+                    }
                   }}
                 >
-                  <option value="auto">中英自动 (auto)</option>
-                  {(trOpts?.supportedLanguages ?? []).map((l) => (
-                    <option key={l.code} value={l.code}>
-                      {l.name} ({l.code})
-                    </option>
-                  ))}
+                  <optgroup label="自动与互译">
+                    <option value="auto">中英混合自动 (auto)</option>
+                    <option value="zhen">中英文反转互译 (zhen)</option>
+                  </optgroup>
+                  <optgroup label="常用语种（16 种）">
+                    {(trOpts.supportedLanguages ?? []).filter((l) => l.voiceClone).map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.name} ({l.code})
+                      </option>
+                    ))}
+                  </optgroup>
+                  {(trOpts.supportedLanguages ?? []).some((l) => !l.voiceClone) && (
+                    <optgroup label="更多语种（共 48 种）">
+                      {(trOpts.supportedLanguages ?? []).filter((l) => !l.voiceClone).map((l) => (
+                        <option key={l.code} value={l.code}>
+                          {l.name} ({l.code})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {(trOpts.doubaoSourceLanguages ?? []).some((l) => l.dialect) && (
+                    <optgroup label="中文方言（9 种）">
+                      {(trOpts.doubaoSourceLanguages ?? []).filter((l) => l.dialect).map((l) => (
+                        <option key={l.code} value={l.code}>
+                          {l.name} ({l.code})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
               </div>
             )}
@@ -537,7 +570,11 @@ function CallBar({ d, c, onHangupClick }: { d: DeviceStatus; c: LiveCall; onHang
                 if (tr) void callTranslate({ enabled: true, listenTarget: tr.listenTarget, speakEnabled: tr.speakEnabled, speakTarget: v, sourceLang: tr.sourceLang });
               }}
             >
-              {(trOpts?.supportedLanguages ?? [{ code: "en", name: "英语" }]).map((l) => (
+              {trOpts?.isDoubao && <option value="zhen">翻译为：中英文自动反转互译 (zhen)</option>}
+              {(trOpts?.isDoubao && trOpts.voiceClone
+                ? (trOpts.supportedLanguages ?? []).filter((l) => l.voiceClone)
+                : (trOpts?.supportedLanguages ?? [{ code: "en", name: "英语" }])
+              ).map((l) => (
                 <option key={l.code} value={l.code}>
                   翻译为：{l.name} ({l.code})
                 </option>
@@ -610,7 +647,11 @@ function TranslateSubtitles({
     if (open) box.current?.scrollTo({ top: box.current.scrollHeight });
   }, [open, tr.lines.length, tr.lines[tr.lines.length - 1]?.translated]);
 
-  const langName = (code: string) => langs.find((l) => l.code === code)?.name ?? code;
+  const langName = (code: string) => {
+    if (code === "zhen") return "中英互译";
+    if (code === "auto") return "自动";
+    return langs.find((l) => l.code === code)?.name ?? code;
+  };
 
   return (
     <div className="w-full">
@@ -639,6 +680,11 @@ function TranslateSubtitles({
                 {l.original && (
                   <p className="text-xs text-muted">
                     <span className={clsx("mr-1.5 font-semibold", l.role === "caller" ? "text-ok" : "text-accent")}>{l.role === "caller" ? "对方" : "我"}</span>
+                    {l.detectedLang && (
+                      <span className="mr-1.5 rounded bg-panel px-1 py-0.5 font-mono text-[10px] uppercase text-subtle ring-1 ring-line">
+                        {l.detectedLang}
+                      </span>
+                    )}
                     {l.original}
                   </p>
                 )}

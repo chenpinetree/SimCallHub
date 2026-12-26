@@ -1,6 +1,7 @@
 package translate
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -18,6 +19,9 @@ import (
 
 func TestConfigEndpointAndKeys(t *testing.T) {
 	cfg := DefaultConfig()
+	if !cfg.Denoise {
+		t.Fatal("default Denoise should be true")
+	}
 	// Default Qwen endpoint without Bailian classifier uses public Beijing URL.
 	got, err := cfg.Endpoint(classify.Config{Provider: classify.ProviderOpenAI, BaseURL: "https://api.deepseek.com/v1"})
 	if err != nil || got != QwenDefaultEndpoint+"?model="+QwenDefaultModel {
@@ -41,12 +45,64 @@ func TestConfigEndpointAndKeys(t *testing.T) {
 		t.Fatalf("Doubao should not fall back to classifier key, got %q", k)
 	}
 
-	// SupportedLanguages differs between Qwen (29) and Doubao (16).
+	// SupportedLanguages: Qwen (29) and Doubao (48 total, 16 voice-clone).
 	if len(SupportedLanguages(QwenDefaultModel)) != 29 {
 		t.Fatalf("Qwen langs = %d, want 29", len(SupportedLanguages(QwenDefaultModel)))
 	}
-	if len(SupportedLanguages(DoubaoDefaultModel)) != 16 {
-		t.Fatalf("Doubao langs = %d, want 16", len(SupportedLanguages(DoubaoDefaultModel)))
+	dbLangs := SupportedLanguages(DoubaoDefaultModel)
+	if len(dbLangs) != 48 {
+		t.Fatalf("Doubao langs = %d, want 48", len(dbLangs))
+	}
+	cloneCount := 0
+	for _, l := range dbLangs {
+		if l.VoiceClone {
+			cloneCount++
+		}
+	}
+	if cloneCount != 16 {
+		t.Fatalf("Doubao voice-clone langs = %d, want 16", cloneCount)
+	}
+	// DoubaoSourceLanguages: auto + zhen + 48 languages + 9 dialects = 59.
+	if got := len(DoubaoSourceLanguages()); got != 59 {
+		t.Fatalf("DoubaoSourceLanguages = %d, want 59", got)
+	}
+}
+
+func TestValidateDoubaoLangPair(t *testing.T) {
+	// Valid cases
+	for _, tc := range []struct {
+		src, tgt string
+		clone    bool
+	}{
+		{"auto", "zh", true},
+		{"auto", "en", true},
+		{"zhen", "zhen", true},
+		{"yue-CN", "zh", true},
+		{"sc", "en", true},
+		{"nl", "zh", true},
+		{"zh", "ja", true},
+		{"zh", "nl", false}, // non-clone language allowed with fixed speaker
+		{"en", "es", true},
+	} {
+		if err := ValidateDoubaoLangPair(tc.src, tc.tgt, tc.clone); err != nil {
+			t.Errorf("ValidateDoubaoLangPair(%q, %q, %v) unexpected err: %v", tc.src, tc.tgt, tc.clone, err)
+		}
+	}
+
+	// Invalid cases
+	for _, tc := range []struct {
+		src, tgt string
+		clone    bool
+	}{
+		{"es", "ja", true},     // neither is zh or en
+		{"auto", "ja", true},   // auto only allows zh/en
+		{"yue-CN", "ja", true}, // dialect only allows zh/en
+		{"zh", "nl", true},     // nl not in 16 voice-clone targets
+		{"zhen", "zh", true},   // zhen must be paired with zhen
+	} {
+		if err := ValidateDoubaoLangPair(tc.src, tc.tgt, tc.clone); err == nil {
+			t.Errorf("ValidateDoubaoLangPair(%q, %q, %v) expected error, got nil", tc.src, tc.tgt, tc.clone)
+		}
 	}
 }
 
@@ -59,25 +115,35 @@ func TestDoubaoProtoRoundTrip(t *testing.T) {
 		TargetLang:                 "en",
 		SpeechRate:                 10,
 		EnableSourceLanguageDetect: true,
+		IsCustomSpeaker:            true,
+		TTSResourceID:              "seed-icl-2.0",
+		HotWords:                   []string{"SimCallHub", "VoWiFi"},
+		Glossary:                   map[string]string{"验证码": "verification code"},
+		Denoise:                    true,
 	})
 	if len(reqBytes) == 0 {
 		t.Fatal("empty StartSession protobuf")
 	}
+	if !bytes.Contains(reqBytes, []byte("SimCallHub")) || !bytes.Contains(reqBytes, []byte("verification code")) {
+		t.Fatal("StartSession protobuf missing encoded corpus hot_words_list or glossary_list")
+	}
 
-	// Build a mock TranslateResponse: response_meta(session_id="sess-1", status=20000000), event=352, data=PCM, text="hello"
+	// Build a mock TranslateResponse with detected_language (field 10) and muted_duration_ms (field 8)
 	meta := appendStringField(nil, 1, "sess-1")
 	meta = appendVarintField(meta, 3, 20000000)
 	var respBytes []byte
 	respBytes = appendBytesField(respBytes, 1, meta)
-	respBytes = appendVarintField(respBytes, 2, astEventTTSResponse)
+	respBytes = appendVarintField(respBytes, 2, astEventSourceSubtitleEnd)
 	respBytes = appendBytesField(respBytes, 3, []byte{1, 2, 3, 4})
 	respBytes = appendStringField(respBytes, 4, "hello")
+	respBytes = appendVarintField(respBytes, 8, 2000)
+	respBytes = appendStringField(respBytes, 10, "en")
 
 	resp, err := decodeASTResponse(respBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.SessionID != "sess-1" || resp.Event != astEventTTSResponse || resp.Text != "hello" || len(resp.Data) != 4 {
+	if resp.SessionID != "sess-1" || resp.Event != astEventSourceSubtitleEnd || resp.Text != "hello" || len(resp.Data) != 4 || resp.MutedDurationMs != 2000 || resp.DetectedLanguage != "en" {
 		t.Fatalf("decoded = %+v", resp)
 	}
 }
@@ -103,7 +169,6 @@ func TestQwenAndDoubaoMockWebSocket(t *testing.T) {
 		if json.Unmarshal(data, &req) != nil || req["type"] != "session.update" {
 			return
 		}
-		// Verify session.audio.input.format is an object {type, sample_rate}, not a string.
 		sess, _ := req["session"].(map[string]any)
 		audio, _ := sess["audio"].(map[string]any)
 		in, _ := audio["input"].(map[string]any)
@@ -113,7 +178,6 @@ func TestQwenAndDoubaoMockWebSocket(t *testing.T) {
 			return
 		}
 		_ = ws.Write(r.Context(), websocket.MessageText, []byte(`{"type":"session.updated"}`))
-		// Return 24kHz PCM delta (6 samples -> 2 samples at 8kHz)
 		pcm24k := make([]byte, 960) // 20ms at 24kHz
 		for i := 0; i < len(pcm24k); i += 2 {
 			pcm24k[i] = 0x10
@@ -144,10 +208,17 @@ func TestQwenAndDoubaoMockWebSocket(t *testing.T) {
 	}
 	_ = qs.Close()
 
-	// 2. Mock Doubao AST server (supports both new X-Api-Key and legacy AppID+AccessKey)
+	// 2. Mock Doubao AST 2.0 server (verifies new-console X-Api-Key without APP ID,
+	// 80ms paced keepalive chunks, detected_language subtitle, and FinishSession).
+	var gotAudioChunk sync.WaitGroup
+	gotAudioChunk.Add(1)
+	var chunkOnce sync.Once
+	var sawFinish atomicBool
+
 	doubaoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		okNew := r.Header.Get("X-Api-Key") == "volc-key"
-		okLegacy := r.Header.Get("X-Api-App-Id") == "9331216694" && r.Header.Get("X-Api-Access-Key") == "legacy-token"
+		w.Header().Set("X-Tt-Logid", "test-log-123")
+		okNew := r.Header.Get("X-Api-Key") == "volc-key" && r.Header.Get("X-Api-App-Id") == ""
+		okLegacy := r.Header.Get("X-Api-App-Id") == "1234567890" && r.Header.Get("X-Api-Access-Key") == "legacy-token"
 		if (!okNew && !okLegacy) || r.Header.Get("X-Api-Resource-Id") != DoubaoResourceID {
 			http.Error(w, `{"error":"Invalid X-Api-Key"}`, http.StatusUnauthorized)
 			return
@@ -173,11 +244,47 @@ func TestQwenAndDoubaoMockWebSocket(t *testing.T) {
 		tts = appendVarintField(tts, 2, astEventTTSResponse)
 		tts = appendBytesField(tts, 3, pcm16k)
 		_ = ws.Write(r.Context(), websocket.MessageBinary, tts)
-		time.Sleep(100 * time.Millisecond)
+
+		var subEnd []byte
+		subEnd = appendVarintField(subEnd, 2, astEventSourceSubtitleEnd)
+		subEnd = appendStringField(subEnd, 4, "hello")
+		subEnd = appendStringField(subEnd, 10, "en")
+		_ = ws.Write(r.Context(), websocket.MessageBinary, subEnd)
+
+		var trEnd []byte
+		trEnd = appendVarintField(trEnd, 2, astEventTranslationSubtitleEnd)
+		trEnd = appendStringField(trEnd, 4, "你好")
+		_ = ws.Write(r.Context(), websocket.MessageBinary, trEnd)
+
+		for {
+			_, frame, err := ws.Read(r.Context())
+			if err != nil {
+				return
+			}
+			// Check event varint (field 2) in TranslateRequest
+			if bytes.Contains(frame, []byte{0x10, 0xc8, 0x01}) { // tag=2 (0x10), varint 200 (0xc8 0x01)
+				chunkOnce.Do(func() { gotAudioChunk.Done() })
+			}
+			if bytes.Contains(frame, []byte{0x10, astEventFinishSession}) {
+				sawFinish.Store(true)
+				var finished []byte
+				finished = appendVarintField(finished, 2, astEventSessionFinished)
+				_ = ws.Write(r.Context(), websocket.MessageBinary, finished)
+				return
+			}
+		}
 	}))
 	defer doubaoSrv.Close()
 
-	dbCfg := Config{Model: DoubaoDefaultModel, VoiceClone: true, DefaultOrigVolume: 0.25, DefaultTransVolume: 1}
+	dbCfg := Config{
+		Model:              DoubaoDefaultModel,
+		VoiceClone:         true,
+		Denoise:            true,
+		DefaultOrigVolume:  0.25,
+		DefaultTransVolume: 1,
+		HotWords:           []string{"SimCallHub"},
+		Phrases:            map[string]string{"验证码": "OTP"},
+	}
 	dbCfg.URL = "ws" + strings.TrimPrefix(doubaoSrv.URL, "http") + "/api/v4/ast/v2/translate"
 	ds, err := OpenStream(context.Background(), dbCfg, dbCfg.URL, "volc-key", StreamParams{Role: "caller", SourceLang: "auto", TargetLang: "zh"})
 	if err != nil {
@@ -191,16 +298,65 @@ func TestQwenAndDoubaoMockWebSocket(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for doubao audio")
 	}
+	// Verify subtitle receives DetectedLang = "en"
+	var sawDetected bool
+	deadline := time.After(2 * time.Second)
+	for !sawDetected {
+		select {
+		case sub := <-ds.Subtitles():
+			if sub.DetectedLang == "en" && sub.Final && sub.Translated == "你好" {
+				sawDetected = true
+			}
+		case <-deadline:
+			t.Fatal("timeout waiting for doubao subtitle with detectedLang")
+		}
+	}
+	// Verify 80ms pacer sends keepalive TaskRequest even without SendPCM8k calls.
+	chunkDone := make(chan struct{})
+	go func() {
+		gotAudioChunk.Wait()
+		close(chunkDone)
+	}()
+	select {
+	case <-chunkDone:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("80ms pacer did not send keepalive TaskRequest chunk")
+	}
 	_ = ds.Close()
+	if !sawFinish.Load() {
+		t.Fatal("Close did not send FinishSession(102)")
+	}
 
-	// 2b. Verify Doubao legacy APP ID + Access Token auth headers.
+	// 2b. Verify Doubao legacy APP ID + Access Token auth headers still work.
 	legacyCfg := dbCfg
-	legacyCfg.AppID = "9331216694"
+	legacyCfg.AppID = "1234567890"
 	dsLegacy, err := OpenStream(context.Background(), legacyCfg, legacyCfg.URL, "legacy-token", StreamParams{Role: "caller", SourceLang: "auto", TargetLang: "zh"})
 	if err != nil {
 		t.Fatalf("OpenStream doubao legacy auth: %v", err)
 	}
 	_ = dsLegacy.Close()
+
+	// 2c. Verify 401 error includes X-Tt-Logid.
+	if _, err := OpenStream(context.Background(), dbCfg, dbCfg.URL, "bad-key", StreamParams{Role: "caller", SourceLang: "auto", TargetLang: "zh"}); err == nil || !strings.Contains(err.Error(), "test-log-123") {
+		t.Fatalf("expected 401 error with LogID, got: %v", err)
+	}
+}
+
+type atomicBool struct {
+	mu sync.Mutex
+	v  bool
+}
+
+func (a *atomicBool) Store(v bool) {
+	a.mu.Lock()
+	a.v = v
+	a.mu.Unlock()
+}
+
+func (a *atomicBool) Load() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.v
 }
 
 func TestBridgeMixingAndTXIsolation(t *testing.T) {

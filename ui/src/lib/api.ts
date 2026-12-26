@@ -139,6 +139,7 @@ export interface TranslateLine {
   role: "caller" | "me";
   original: string;
   translated: string;
+  detectedLang?: string;
   final?: boolean;
   at: string;
 }
@@ -160,6 +161,8 @@ export interface TranslateLanguage {
   code: string;
   name: string;
   native?: string;
+  voiceClone?: boolean;
+  dialect?: boolean;
 }
 
 export interface TranslateConfig {
@@ -173,6 +176,7 @@ export interface TranslateConfig {
   voice: string;
   ttsResourceId: string;
   speechRate: number;
+  denoise?: boolean;
   defaultListenTarget: string;
   defaultSpeakTarget: string;
   defaultSourceLang: string;
@@ -180,6 +184,7 @@ export interface TranslateConfig {
   defaultTransVolume: number;
   showSubtitles: boolean;
   phrases?: Record<string, string>;
+  hotWords?: string[];
 }
 
 export interface TranslateSettings extends TranslateConfig {
@@ -192,6 +197,7 @@ export interface TranslateSettings extends TranslateConfig {
   modelKeyHints: Record<string, string>;
   hasSharedKey: boolean;
   supportedLanguages: Record<string, TranslateLanguage[]>;
+  doubaoSourceLanguages?: TranslateLanguage[];
   problem: string;
 }
 
@@ -207,6 +213,7 @@ export interface TranslateCallOptions {
   defaultTransVolume: number;
   showSubtitles: boolean;
   supportedLanguages: TranslateLanguage[];
+  doubaoSourceLanguages?: TranslateLanguage[];
   problem: string;
 }
 

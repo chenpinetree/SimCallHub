@@ -7,11 +7,12 @@ import (
 
 // SubtitleLine represents one spoken/translated utterance for live display.
 type SubtitleLine struct {
-	Role       string    `json:"role"` // "caller" or "me"
-	Original   string    `json:"original"`
-	Translated string    `json:"translated"`
-	Final      bool      `json:"final"`
-	At         time.Time `json:"at"`
+	Role         string    `json:"role"` // "caller" or "me"
+	Original     string    `json:"original"`
+	Translated   string    `json:"translated"`
+	DetectedLang string    `json:"detectedLang,omitempty"`
+	Final        bool      `json:"final"`
+	At           time.Time `json:"at"`
 }
 
 // StreamParams configures one direction of real-time translation.
