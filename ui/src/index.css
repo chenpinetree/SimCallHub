@@ -118,6 +118,10 @@ body {
     scrollbar-width: thin;
     scrollbar-color: var(--line-strong) transparent;
   }
+
+  .secret-input {
+    -webkit-text-security: disc;
+  }
 }
 
 @keyframes pulse-ring {

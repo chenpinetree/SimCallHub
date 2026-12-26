@@ -116,7 +116,7 @@ function SecretInput({ value, onChange, stored, hint, placeholder, removable }: 
   }
   return (
     <div className="flex gap-2">
-      <Input type="password" value={value ?? ""} onChange={(e) => onChange(e.target.value.trim())} placeholder={placeholder} className="font-mono" autoComplete="off" />
+      <Input secret value={value ?? ""} onChange={(e) => onChange(e.target.value.trim())} placeholder={placeholder} className="font-mono" />
       {value !== null && stored && (
         <Button variant="ghost" onClick={() => onChange(null)}>
           取消

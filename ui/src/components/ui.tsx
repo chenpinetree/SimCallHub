@@ -187,8 +187,29 @@ function inputSurface(value: unknown): string {
   return "bg-panel-2";
 }
 
-export function Input({ className, value, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...rest} value={value} className={clsx(inputClass, inputSurface(value), "h-10", className)} />;
+export interface AppInputProps extends InputHTMLAttributes<HTMLInputElement> {
+  /** Masks characters visually with CSS without triggering browser password managers. */
+  secret?: boolean;
+  /** Disables browser/extension credential autofill prompts on non-login inputs. */
+  noAutofill?: boolean;
+}
+
+export function Input({ className, value, secret, noAutofill, type, ...rest }: AppInputProps) {
+  const suppressAutofill = secret || noAutofill;
+  return (
+    <input
+      {...rest}
+      type={secret ? "text" : type}
+      value={value}
+      autoComplete={suppressAutofill ? "off" : rest.autoComplete}
+      spellCheck={suppressAutofill ? false : rest.spellCheck}
+      data-1p-ignore={suppressAutofill ? true : undefined}
+      data-lpignore={suppressAutofill ? "true" : undefined}
+      data-bwignore={suppressAutofill ? true : undefined}
+      data-form-type={suppressAutofill ? "other" : undefined}
+      className={clsx(inputClass, inputSurface(value), secret && "secret-input", "h-10", className)}
+    />
+  );
 }
 
 export function Textarea({ className, value, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {

@@ -452,7 +452,7 @@ function ClassifierSection() {
                 </div>
               ) : (
                 <div className="flex gap-2">
-                  <Input type="password" value={apiKey ?? ""} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-..." className="font-mono" autoComplete="off" />
+                  <Input secret value={apiKey ?? ""} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-..." className="font-mono" />
                   {data.hasApiKey && (
                     <Button variant="ghost" onClick={() => setApiKey(null)}>
                       保留原 Key

@@ -363,13 +363,13 @@ export function AssistantSection() {
       const regionWs = regionWorkspaces[m] ?? savedRegionUrl.match(regionURL)?.[1] ?? "";
       setWorkspace(regionWs);
       setRegionWorkspaces((prev) => (regionWs ? { ...prev, [m]: regionWs } : prev));
-      set({ url: regionWs ? buildRegionURL(regionWs, m) : "", modelUrls: nextModelUrls });
+      set({ url: buildRegionURL(regionWs, m), modelUrls: nextModelUrls });
     }
   };
   const changeWorkspace = (id: string) => {
     setWorkspace(id);
     if (mode === "ap-southeast-1" || mode === "cn-beijing") {
-      const urlVal = id ? buildRegionURL(id, mode) : "";
+      const urlVal = buildRegionURL(id, mode);
       const slot = `${form.model}@${mode}`;
       setRegionWorkspaces((prev) => ({ ...prev, [mode]: id }));
       set({
@@ -402,11 +402,11 @@ export function AssistantSection() {
     if (!customModel && !isDoubao) {
       if (regionWorkspaces["cn-beijing"] !== undefined) {
         const bj = regionWorkspaces["cn-beijing"].trim();
-        nextModelUrls[`${form.model}@cn-beijing`] = bj ? buildRegionURL(bj, "cn-beijing") : "";
+        nextModelUrls[`${form.model}@cn-beijing`] = buildRegionURL(bj, "cn-beijing");
       }
       if (regionWorkspaces["ap-southeast-1"] !== undefined) {
         const sg = regionWorkspaces["ap-southeast-1"].trim();
-        nextModelUrls[`${form.model}@ap-southeast-1`] = sg ? buildRegionURL(sg, "ap-southeast-1") : "";
+        nextModelUrls[`${form.model}@ap-southeast-1`] = buildRegionURL(sg, "ap-southeast-1");
       }
     }
     return {
@@ -449,7 +449,6 @@ export function AssistantSection() {
   };
 
   const save = async () => {
-    if (!validateQwenWorkspace()) return;
     if (form.enabled && form.voicemail.enabled) {
       const msg = "“语音留言”与“AI 接听助手”功能冲突，不能同时开启，请先关闭其中一个";
       setSaveError(msg);
@@ -845,6 +844,7 @@ export function AssistantSection() {
                     ) : (
                       <div className="flex gap-2">
                         <Input
+                          noAutofill
                           value={workspace}
                           onChange={(e) => changeWorkspace(e.target.value.trim())}
                           placeholder="必填，请填写阿里云百炼业务空间 ID，形如 ws-xxxxxxxx"
@@ -912,12 +912,11 @@ export function AssistantSection() {
               ) : (
                 <div className="flex gap-2">
                   <Input
-                    type="password"
+                    secret
                     value={currentApiKey ?? ""}
                     onChange={(e) => setCurrentApiKey(e.target.value)}
                     placeholder={!isDoubao && !customModel && mode === "auto" && data.hasSharedKey ? "留空：回退使用智能分类的百炼 Key" : "sk-..."}
                     className="font-mono"
-                    autoComplete="off"
                   />
                   {currentApiKey !== null && (
                     <Button variant="ghost" onClick={() => setCurrentApiKey(null)}>
