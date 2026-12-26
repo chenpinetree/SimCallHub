@@ -93,6 +93,34 @@ const buildRegionURL = (workspace: string, region: "ap-southeast-1" | "cn-beijin
       ? QWEN_SINGAPORE_PUBLIC
       : QWEN_BEIJING_PUBLIC;
 
+function BailianGuide() {
+  return (
+    <div className="rounded-xl bg-info/8 px-3.5 py-2.5 text-xs leading-relaxed text-fg ring-1 ring-info/20">
+      <p className="font-semibold text-info">怎么获取 Qwen 的业务空间 ID（WorkspaceId）与 API Key：</p>
+      <ol className="mt-1 list-decimal space-y-0.5 pl-4 text-muted">
+        <li>
+          登录{" "}
+          <a
+            href="https://bailian.console.aliyun.com/cn-beijing/model/market"
+            target="_blank"
+            rel="noreferrer"
+            className="font-medium text-accent underline underline-offset-2"
+          >
+            阿里云百炼控制台
+          </a>
+          （需先登录阿里云账号）。
+        </li>
+        <li>
+          查看页面右上角当前<strong>地区</strong>（北京 / 新加坡），点击地区左侧的<strong>「默认业务空间」</strong>下拉菜单，复制<strong>「业务空间 ID」</strong>旁的 <code className="font-mono">ws-xxxxxxxx</code> 填入上方。
+        </li>
+        <li>
+          在页面左下角点击<strong>「API-KEY」</strong>，即可创建并复制对应地区的 API Key（注意：北京与新加坡的业务空间 ID 和 API Key 互不通用）。
+        </li>
+      </ol>
+    </div>
+  );
+}
+
 function endpointMode(url: string): EndpointMode {
   if (!url || url === DOUBAO_ENDPOINT) return "auto";
   if (url === QWEN_BEIJING_PUBLIC) return "cn-beijing";
@@ -314,7 +342,18 @@ export function AssistantSection() {
         ? "开启“语音留言”时，“通话录音”必须设置为“录下所有通话”"
         : null;
 
+  const validateQwenWorkspace = (): boolean => {
+    if (!isDoubao && !customModel && (mode === "ap-southeast-1" || mode === "cn-beijing") && !workspace.trim()) {
+      const msg = "选择北京或新加坡地区时，业务空间 ID（WorkspaceId）为必填项，请填写形如 ws-xxxxxxxx 的 ID";
+      setSaveError(msg);
+      toast.error(msg);
+      return false;
+    }
+    return true;
+  };
+
   const save = async () => {
+    if (!validateQwenWorkspace()) return;
     if (form.enabled && form.voicemail.enabled) {
       const msg = "“语音留言”与“AI 接听助手”功能冲突，不能同时开启，请先关闭其中一个";
       setSaveError(msg);
@@ -351,6 +390,7 @@ export function AssistantSection() {
   };
 
   const test = async () => {
+    if (!validateQwenWorkspace()) return;
     setBusy("test");
     setTestResult(null);
     try {
@@ -668,8 +708,20 @@ export function AssistantSection() {
                   }
                 />
                 {!isDoubao && (mode === "ap-southeast-1" || mode === "cn-beijing") && (
-                  <Field label="业务空间 ID（可选）" hint="留空默认使用阿里云百炼公共域名（无需填写）；仅当控制台要求专属业务空间域名时填写，形如 ws-xxxxxxxx">
-                    <Input value={workspace} onChange={(e) => changeWorkspace(e.target.value.trim())} placeholder="留空使用阿里云公共域名，可选填 ws-xxxxxxxx" className="font-mono" />
+                  <Field
+                    label={
+                      <span>
+                        业务空间 ID <span className="text-bad">*</span>
+                      </span>
+                    }
+                    hint={<BailianGuide />}
+                  >
+                    <Input
+                      value={workspace}
+                      onChange={(e) => changeWorkspace(e.target.value.trim())}
+                      placeholder="必填，请填写阿里云百炼业务空间 ID，形如 ws-xxxxxxxx"
+                      className="font-mono"
+                    />
                   </Field>
                 )}
                 {mode === "custom" && <Input value={form.url} onChange={(e) => set({ url: e.target.value.trim() })} placeholder={isDoubao ? "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue" : "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"} className="font-mono text-xs" />}

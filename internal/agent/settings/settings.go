@@ -385,8 +385,13 @@ func (s *Settings) Translate(ctx context.Context) (translate.Config, error) {
 	}
 	for _, m := range translate.Models {
 		addCandidate(m)
+		if !translate.IsDoubaoModel(m) {
+			addCandidate(m + "@cn-beijing")
+			addCandidate(m + "@ap-southeast-1")
+		}
 	}
 	addCandidate(cfg.Model)
+	addCandidate(cfg.KeySlot())
 	for m := range cfg.ModelURLs {
 		addCandidate(m)
 	}
@@ -401,7 +406,7 @@ func (s *Settings) Translate(ctx context.Context) (translate.Config, error) {
 			cfg.ModelAPIKeys[m] = k
 		}
 	}
-	cfg.APIKey = cfg.ModelAPIKeys[cfg.Model]
+	cfg.APIKey = cfg.ModelAPIKeys[cfg.KeySlot()]
 	return cfg, nil
 }
 
@@ -412,7 +417,7 @@ func (s *Settings) SetTranslate(ctx context.Context, cfg translate.Config, apiKe
 		return err
 	}
 	if apiKey != nil {
-		if err := s.setSecret(ctx, translateModelAPIKey(cfg.Model), *apiKey); err != nil {
+		if err := s.setSecret(ctx, translateModelAPIKey(cfg.KeySlot()), *apiKey); err != nil {
 			return err
 		}
 	}

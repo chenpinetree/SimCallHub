@@ -66,6 +66,20 @@ func TestConfigEndpointAndKeys(t *testing.T) {
 	if got := len(DoubaoSourceLanguages()); got != 59 {
 		t.Fatalf("DoubaoSourceLanguages = %d, want 59", got)
 	}
+
+	// KeySlot separates Beijing and Singapore Qwen keys while keeping Doubao single-slot.
+	if s := (Config{Model: QwenDefaultModel, URL: "wss://ws-bj.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"}).KeySlot(); s != QwenDefaultModel+"@cn-beijing" {
+		t.Fatalf("Beijing KeySlot = %q", s)
+	}
+	if s := (Config{Model: QwenDefaultModel, URL: "wss://ws-sg.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime"}).KeySlot(); s != QwenDefaultModel+"@ap-southeast-1" {
+		t.Fatalf("Singapore KeySlot = %q", s)
+	}
+	if s := (Config{Model: QwenDefaultModel}).KeySlot(); s != QwenDefaultModel {
+		t.Fatalf("Default KeySlot = %q", s)
+	}
+	if s := (Config{Model: DoubaoDefaultModel}).KeySlot(); s != DoubaoDefaultModel {
+		t.Fatalf("Doubao KeySlot = %q", s)
+	}
 }
 
 func TestValidateDoubaoLangPair(t *testing.T) {

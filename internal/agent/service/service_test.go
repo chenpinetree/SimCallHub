@@ -172,3 +172,62 @@ func TestSyncStoresTextAndMMSDropsBinaryAndClearsModem(t *testing.T) {
 		t.Fatalf("read storage left at %q, want ME", fake.selected)
 	}
 }
+
+func TestAudioStreamActiveSpeakerHandoff(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(Options{}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	svc.audio = &audioBridge{
+		done: make(chan struct{}),
+		up:   make(chan []byte, 16),
+	}
+
+	// Client A connects first (e.g., iPhone over cloud relay) and sends voice.
+	clientA := svc.AttachAudio()
+	voice := make([]byte, audioFrame)
+	voice[0], voice[1] = 0x00, 0x10 // +4096 amplitude
+	if err := clientA.Write(voice); err != nil {
+		t.Fatal(err)
+	}
+
+	// Client B connects later (e.g., Web UI) and only sends silence.
+	clientB := svc.AttachAudio()
+	silence := make([]byte, audioFrame)
+	if err := clientB.Write(silence); err != nil {
+		t.Fatal(err)
+	}
+
+	svc.audioMu.Lock()
+	sp := svc.speaker
+	svc.audioMu.Unlock()
+	if sp != clientA {
+		t.Fatalf("silent second client stole speaker ownership")
+	}
+
+	// After client A stays silent past activeSpeakerSilence, client B speaking takes over.
+	svc.audioMu.Lock()
+	clientA.lastVoice = time.Now().Add(-2 * time.Second)
+	svc.audioMu.Unlock()
+	if err := clientB.Write(voice); err != nil {
+		t.Fatal(err)
+	}
+	svc.audioMu.Lock()
+	sp = svc.speaker
+	svc.audioMu.Unlock()
+	if sp != clientB {
+		t.Fatalf("active client B did not take over speaker after client A went silent")
+	}
+
+	// Closing current speaker hands ownership to remaining listener.
+	clientB.Close()
+	svc.audioMu.Lock()
+	sp = svc.speaker
+	svc.audioMu.Unlock()
+	if sp != clientA {
+		t.Fatalf("closing speaker did not hand off to remaining listener")
+	}
+	clientA.Close()
+}

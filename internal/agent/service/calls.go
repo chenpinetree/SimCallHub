@@ -565,11 +565,24 @@ type audioBridge struct {
 	byAI     bool
 }
 
-// AudioStream is one browser's end of the call audio.
+const activeSpeakerSilence = 1200 * time.Millisecond
+
+func pcmHasVoice(pcm []byte) bool {
+	for i := 0; i+1 < len(pcm); i += 2 {
+		v := int16(uint16(pcm[i]) | uint16(pcm[i+1])<<8)
+		if v > 128 || v < -128 {
+			return true
+		}
+	}
+	return false
+}
+
+// AudioStream is one client's end of the call audio (Web browser or iOS relay).
 type AudioStream struct {
-	svc    *Service
-	frames chan []byte
-	once   sync.Once
+	svc       *Service
+	frames    chan []byte
+	lastVoice time.Time
+	once      sync.Once
 }
 
 // Frames delivers 20 ms PCM frames (8 kHz, 16-bit little-endian, mono).
@@ -577,13 +590,27 @@ func (a *AudioStream) Frames() <-chan []byte { return a.frames }
 
 // Write queues microphone PCM in the same format for the call.
 func (a *AudioStream) Write(pcm []byte) error {
+	hasVoice := pcmHasVoice(pcm)
+	now := time.Now()
+
 	a.svc.audioMu.Lock()
 	b := a.svc.audio
+	if hasVoice {
+		a.lastVoice = now
+	}
+	if a.svc.ai == nil {
+		cur := a.svc.speaker
+		if cur == nil {
+			a.svc.speaker = a
+		} else if cur != a && hasVoice && (cur.lastVoice.IsZero() || now.Sub(cur.lastVoice) > activeSpeakerSilence) {
+			a.svc.speaker = a
+		}
+	}
 	speaker := a.svc.speaker == a && a.svc.ai == nil
 	tr := a.svc.translator
 	a.svc.audioMu.Unlock()
 	if b == nil || !speaker {
-		return nil // no call audio yet, another browser holds the mic, or the assistant talks
+		return nil // no call audio yet, another active client holds the mic, or the assistant talks
 	}
 	if tr != nil {
 		pcm = tr.ProcessTX(pcm)
@@ -613,7 +640,7 @@ func (a *AudioStream) Write(pcm []byte) error {
 	return nil
 }
 
-// Close detaches the browser.
+// Close detaches the client and hands mic ownership to another listener if any.
 func (a *AudioStream) Close() {
 	a.once.Do(func() {
 		s := a.svc
@@ -621,6 +648,10 @@ func (a *AudioStream) Close() {
 		delete(s.listeners, a)
 		if s.speaker == a {
 			s.speaker = nil
+			for l := range s.listeners {
+				s.speaker = l
+				break
+			}
 		}
 		n := len(s.listeners)
 		s.audioMu.Unlock()
@@ -628,8 +659,9 @@ func (a *AudioStream) Close() {
 	})
 }
 
-// AttachAudio connects a browser to call audio. The latest browser to
-// attach also becomes the one whose microphone is heard.
+// AttachAudio connects a client to call audio. Only when no speaker is active
+// does the newly attached client take initial mic ownership, preventing silent
+// background tabs or secondary devices from muting an already-talking client.
 func (s *Service) AttachAudio() *AudioStream {
 	a := &AudioStream{svc: s, frames: make(chan []byte, 50)}
 	s.audioMu.Lock()
@@ -637,7 +669,9 @@ func (s *Service) AttachAudio() *AudioStream {
 		s.listeners = map[*AudioStream]bool{}
 	}
 	s.listeners[a] = true
-	s.speaker = a
+	if s.speaker == nil {
+		s.speaker = a
+	}
 	n := len(s.listeners)
 	s.audioMu.Unlock()
 	s.update(func(snap *Snapshot) { snap.Audio.Listeners = n })
@@ -766,11 +800,12 @@ func (s *Service) pumpAudio(b *audioBridge) {
 					}
 				}
 				tr := s.translator
+				heard := frame
+				if tr != nil && s.ai == nil {
+					heard = tr.ProcessRX(frame)
+				}
 				if len(s.listeners) > 0 {
-					heard := frame
-					if tr != nil && s.ai == nil {
-						heard = tr.ProcessRX(frame)
-					} else {
+					if tr == nil || s.ai != nil {
 						select {
 						case speech := <-b.monitor:
 							heard = append([]byte(nil), frame...)

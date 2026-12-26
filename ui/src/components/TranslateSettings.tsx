@@ -85,6 +85,70 @@ function textToHotWords(text: string): string[] {
   return out;
 }
 
+function translateKeySlot(model: string, customModel: boolean, mode: EndpointMode): string {
+  if (isDoubaoModel(model) || customModel) return model;
+  if (mode === "cn-beijing") return `${model}@cn-beijing`;
+  if (mode === "ap-southeast-1") return `${model}@ap-southeast-1`;
+  return model;
+}
+
+function QwenTranslateGuide() {
+  return (
+    <div className="rounded-2xl bg-info/8 px-3.5 py-3 text-xs leading-relaxed text-fg ring-1 ring-info/20">
+      <p className="font-semibold text-info">怎么获取 Qwen 的业务空间 ID（WorkspaceId）与 API Key：</p>
+      <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-muted">
+        <li>
+          登录{" "}
+          <a
+            href="https://bailian.console.aliyun.com/cn-beijing/model/market"
+            target="_blank"
+            rel="noreferrer"
+            className="font-medium text-accent underline underline-offset-2"
+          >
+            阿里云百炼控制台
+          </a>
+          （需先登录阿里云账号）。
+        </li>
+        <li>
+          查看页面右上角当前<strong>地区</strong>（华北2 北京 / 新加坡），点击地区左侧的<strong>「默认业务空间」</strong>下拉菜单，复制<strong>「业务空间 ID」</strong>旁的 <code className="font-mono">ws-xxxxxxxx</code> 填入（选择北京或新加坡时为必填）。
+        </li>
+        <li>
+          在页面左下角点击<strong>「API-KEY」</strong>，即可创建并复制 API Key；<strong>华北2（北京）与新加坡（国际站）的业务空间 ID 和 API Key 独立分开保存，互不共享</strong>。
+        </li>
+      </ol>
+    </div>
+  );
+}
+
+function DoubaoTranslateGuide() {
+  return (
+    <div className="rounded-2xl bg-info/8 px-3.5 py-3 text-xs leading-relaxed text-fg ring-1 ring-info/20">
+      <p className="font-semibold text-info">豆包同声传译 2.0 开通与配置指南：</p>
+      <p className="mt-1 text-muted">使用豆包同声翻译模型前，请确认你的豆包账号已提前开通「同声传译 2.0」服务：</p>
+      <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-muted">
+        <li>
+          登录{" "}
+          <a
+            href="https://console.volcengine.com/speech/new/"
+            target="_blank"
+            rel="noreferrer"
+            className="font-medium text-accent underline underline-offset-2"
+          >
+            火山引擎豆包语音控制台
+          </a>
+          （需先登录火山引擎账号）。
+        </li>
+        <li>
+          <strong>开通服务</strong>：在页面左下角进入<strong>「开发者」→「开通管理」</strong>，找到并开通<strong>「同声传译 2.0」</strong>。
+        </li>
+        <li>
+          <strong>获取 API Key</strong>：在左下角进入<strong>「开发者」→「API Key」</strong>创建并复制密钥，填入下方输入框即可（无需填写旧版 APP ID）。
+        </li>
+      </ol>
+    </div>
+  );
+}
+
 const fields = (d: TranslateConfig): TranslateConfig => ({
   enabled: d.enabled ?? false,
   model: d.model || "qwen3.8-livetranslate-flash-realtime",
@@ -115,6 +179,7 @@ export function TranslateSection() {
   const [modelApiKeys, setModelApiKeys] = useState<Record<string, string | null>>({});
   const [mode, setMode] = useState<EndpointMode>("auto");
   const [workspace, setWorkspace] = useState("");
+  const [regionWorkspaces, setRegionWorkspaces] = useState<Record<string, string>>({});
   const [customModel, setCustomModel] = useState(false);
   const [showLegacyAuth, setShowLegacyAuth] = useState(false);
   const [phrasesText, setPhrasesText] = useState("");
@@ -125,10 +190,16 @@ export function TranslateSection() {
   useEffect(() => {
     if (data && !form) {
       const f = fields(data);
+      const m = endpointMode(f.url);
+      const wsMatch = f.url.match(regionURL);
+      const ws = wsMatch?.[1] ?? data.workspaceId ?? "";
       setForm(f);
-      setMode(endpointMode(f.url));
-      setWorkspace(f.url.match(regionURL)?.[1] ?? data.workspaceId ?? "");
-      setCustomModel(!models.some((m) => m.id === f.model));
+      setMode(m);
+      setWorkspace(ws);
+      if (wsMatch?.[2]) {
+        setRegionWorkspaces({ [wsMatch[2]]: wsMatch[1] });
+      }
+      setCustomModel(!models.some((it) => it.id === f.model));
       setShowLegacyAuth(!!f.appId);
       setPhrasesText(phrasesToText(f.phrases));
       setHotWordsText(hotWordsToText(f.hotWords));
@@ -215,21 +286,31 @@ export function TranslateSection() {
   const qwenAutoBase = rawDerived && isBailianURL(rawDerived) ? rawDerived : QWEN_BEIJING_PUBLIC;
   const pickMode = (m: EndpointMode) => {
     setMode(m);
-    if (m === "auto") set({ url: "" });
-    else if (m === "custom") set({ url: form.url || (isDoubao ? DOUBAO_ENDPOINT : qwenAutoBase) });
-    else set({ url: buildRegionURL(workspace, m) });
+    if (m === "auto") {
+      set({ url: "" });
+    } else if (m === "custom") {
+      set({ url: form.url || (isDoubao ? DOUBAO_ENDPOINT : qwenAutoBase) });
+    } else {
+      const regionWs = regionWorkspaces[m] ?? workspace;
+      setWorkspace(regionWs);
+      set({ url: buildRegionURL(regionWs, m) });
+    }
   };
   const changeWorkspace = (id: string) => {
     setWorkspace(id);
-    if (mode === "cn-beijing" || mode === "ap-southeast-1") set({ url: buildRegionURL(id, mode) });
+    if (mode === "cn-beijing" || mode === "ap-southeast-1") {
+      setRegionWorkspaces((prev) => ({ ...prev, [mode]: id }));
+      set({ url: buildRegionURL(id, mode) });
+    }
   };
 
-  const currentApiKey = modelApiKeys[form.model] ?? null;
+  const keySlot = translateKeySlot(form.model, customModel, mode);
+  const currentApiKey = modelApiKeys[keySlot] ?? null;
   const currentKeyHint =
-    data.modelKeyHints?.[form.model] ?? (form.model === data.model && data.hasOwnKey ? data.ownKeyHint : "");
+    data.modelKeyHints?.[keySlot] ?? (keySlot === form.model && form.model === data.model && data.hasOwnKey ? data.ownKeyHint : "");
   const hasCurrentOwnKey = !!currentKeyHint;
   const setCurrentApiKey = (v: string | null) => {
-    setModelApiKeys((prev) => ({ ...prev, [form.model]: v }));
+    setModelApiKeys((prev) => ({ ...prev, [keySlot]: v }));
     setTestResult(null);
   };
 
@@ -257,7 +338,16 @@ export function TranslateSection() {
     Object.values(modelApiKeys).some((v) => v !== null) ||
     JSON.stringify({ ...form, phrases: textToPhrases(phrasesText), hotWords: textToHotWords(hotWordsText) }) !== JSON.stringify(fields(data));
 
+  const validateQwenWorkspace = (): boolean => {
+    if (!isDoubao && !customModel && (mode === "cn-beijing" || mode === "ap-southeast-1") && !workspace.trim()) {
+      toast.error("选择华北2（北京）或新加坡（国际站）时，业务空间 ID（WorkspaceId）为必填项");
+      return false;
+    }
+    return true;
+  };
+
   const save = async () => {
+    if (!validateQwenWorkspace()) return;
     setBusy("save");
     try {
       const next = await api.put<TranslateSettings>("/api/settings/translate", payload());
@@ -276,6 +366,10 @@ export function TranslateSection() {
   };
 
   const test = async () => {
+    if (!validateQwenWorkspace()) {
+      setTestResult({ ok: false, text: "选择华北2（北京）或新加坡（国际站）时，请先填写必填的业务空间 ID（形如 ws-xxxxxxxx）" });
+      return;
+    }
     setBusy("test");
     setTestResult(null);
     try {
@@ -419,7 +513,16 @@ export function TranslateSection() {
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {models.map((m) => {
                   const active = !customModel && form.model === m.id;
-                  const hasModelKey = modelApiKeys[m.id] !== undefined ? !!modelApiKeys[m.id] : !!data.modelKeyHints?.[m.id];
+                  const hasModelKey =
+                    modelApiKeys[m.id] !== undefined
+                      ? !!modelApiKeys[m.id]
+                      : !!(
+                          data.modelKeyHints?.[m.id] ||
+                          data.modelKeyHints?.[`${m.id}@cn-beijing`] ||
+                          data.modelKeyHints?.[`${m.id}@ap-southeast-1`] ||
+                          modelApiKeys[`${m.id}@cn-beijing`] ||
+                          modelApiKeys[`${m.id}@ap-southeast-1`]
+                        );
                   return (
                     <button
                       key={m.id}
@@ -498,13 +601,21 @@ export function TranslateSection() {
                 />
                 {!isDoubao && (mode === "ap-southeast-1" || mode === "cn-beijing") && (
                   <Field
-                    label="业务空间 ID（可选）"
-                    hint="在百炼控制台的“业务空间”里查看，形如 ws-xxxxxxxx。北京和新加坡的业务空间和 API Key 不通用"
+                    label={
+                      <span>
+                        业务空间 ID <span className="text-bad">*</span>
+                      </span>
+                    }
+                    hint={
+                      mode === "cn-beijing"
+                        ? "必填，形如 ws-xxxxxxxx。华北2（北京）与新加坡（国际站）的业务空间 ID 和 API Key 独立分开，不共享"
+                        : "必填，形如 ws-xxxxxxxx。新加坡（国际站）与华北2（北京）的业务空间 ID 和 API Key 独立分开，不共享"
+                    }
                   >
                     <Input
                       value={workspace}
                       onChange={(e) => changeWorkspace(e.target.value.trim())}
-                      placeholder="留空使用公共域名，可选填 ws-xxxxxxxx"
+                      placeholder="必填，请填写阿里云百炼业务空间 ID，形如 ws-xxxxxxxx"
                       className="font-mono"
                     />
                   </Field>
@@ -525,17 +636,31 @@ export function TranslateSection() {
             )}
 
             <Field
-              label={isDoubao && form.appId ? "Access Token（旧版控制台 · 独立保存）" : "API Key（当前模型独立保存）"}
+              label={
+                isDoubao && form.appId
+                  ? "Access Token（旧版控制台 · 独立保存）"
+                  : !isDoubao && !customModel && mode === "cn-beijing"
+                    ? "API Key（华北2 北京 · 独立保存）"
+                    : !isDoubao && !customModel && mode === "ap-southeast-1"
+                      ? "API Key（新加坡 国际站 · 独立保存）"
+                      : "API Key（当前模型独立保存）"
+              }
               hint={
                 currentApiKey === null && hasCurrentOwnKey
-                  ? `已为当前模型单独保存：${currentKeyHint}。每个模型独立加密保存，切换模型互不影响。`
+                  ? `已单独保存：${currentKeyHint}。${
+                      !isDoubao && (mode === "cn-beijing" || mode === "ap-southeast-1")
+                        ? "华北2（北京）与新加坡（国际站）API Key 独立保存、互不共享。"
+                        : "每个模型独立加密保存，切换模型互不影响。"
+                    }`
                   : isDoubao
                     ? form.appId
                       ? "正在使用旧版控制台鉴权（X-Api-App-Id + X-Api-Access-Key）；如使用新版控制台 API Key，清空下方旧版 APP ID 即可。"
                       : "请填写「豆包语音新版控制台 → API Key 管理」中的 API Key（无需填写 APP ID，自动携带 X-Api-Resource-Id: volc.service_type.10053；请确保对应项目已开通“同声传译 2.0”）。"
-                    : data.hasSharedKey
-                      ? "每个模型独立保存专属 API Key（切换模型互不影响）。留空时将回退使用“智能分类”里的百炼 Key。"
-                      : "每个模型独立保存专属 API Key（切换模型互不影响）。请填写该模型对应的阿里云百炼 API Key。"
+                    : mode === "cn-beijing" || mode === "ap-southeast-1"
+                      ? "华北2（北京）与新加坡（国际站）的 API Key 独立分开保存，不共享同一个；请填写对应地区的阿里云百炼 API Key。"
+                      : data.hasSharedKey
+                        ? "每个模型独立保存专属 API Key（切换模型互不影响）。留空时将回退使用“智能分类”里的百炼 Key。"
+                        : "每个模型独立保存专属 API Key（切换模型互不影响）。请填写该模型对应的阿里云百炼 API Key。"
               }
             >
               {currentApiKey === null && hasCurrentOwnKey ? (
@@ -597,6 +722,8 @@ export function TranslateSection() {
                 )}
               </div>
             )}
+
+            {!customModel && (isDoubao ? <DoubaoTranslateGuide /> : <QwenTranslateGuide />)}
           </Collapsible>
 
           <Collapsible

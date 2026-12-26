@@ -1126,4 +1126,31 @@ func TestTranslateSettingsAPIAndPerModelKeys(t *testing.T) {
 	if len(out.DoubaoSourceLanguages) != 59 {
 		t.Fatalf("expected 59 doubaoSourceLanguages, got %d", len(out.DoubaoSourceLanguages))
 	}
+
+	// Save separate Beijing and Singapore Qwen keys and verify they do not collide.
+	if code := e.call(t, "PUT", "/api/settings/translate", map[string]any{
+		"enabled":             true,
+		"model":               "qwen3.8-livetranslate-flash-realtime",
+		"url":                 "wss://ws-bj1.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime",
+		"defaultListenTarget": "zh",
+		"defaultSpeakTarget":  "en",
+		"apiKey":              "sk-bj-1111",
+	}, &out); code != http.StatusOK {
+		t.Fatalf("put translate beijing = %d", code)
+	}
+	if code := e.call(t, "PUT", "/api/settings/translate", map[string]any{
+		"enabled":             true,
+		"model":               "qwen3.8-livetranslate-flash-realtime",
+		"url":                 "wss://ws-sg1.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime",
+		"defaultListenTarget": "zh",
+		"defaultSpeakTarget":  "en",
+		"apiKey":              "sk-sg-2222",
+	}, &out); code != http.StatusOK {
+		t.Fatalf("put translate singapore = %d", code)
+	}
+	bjHint := out.ModelKeyHints["qwen3.8-livetranslate-flash-realtime@cn-beijing"]
+	sgHint := out.ModelKeyHints["qwen3.8-livetranslate-flash-realtime@ap-southeast-1"]
+	if bjHint == "" || sgHint == "" || bjHint == sgHint {
+		t.Fatalf("expected distinct Beijing and Singapore key hints, got bj=%q sg=%q", bjHint, sgHint)
+	}
 }

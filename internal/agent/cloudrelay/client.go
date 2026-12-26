@@ -337,6 +337,7 @@ func (c *Client) connectAndServe(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("连接云端失败：%w", err)
 	}
 	defer ws.CloseNow()
+	ws.SetReadLimit(16 << 20)
 
 	nc := websocket.NetConn(sessCtx, ws, websocket.MessageBinary)
 	ycfg := yamux.DefaultConfig()

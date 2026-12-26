@@ -178,19 +178,26 @@ export function Field({ label, hint, error, children, htmlFor }: { label: ReactN
 }
 
 const inputClass =
-  "w-full rounded-xl bg-panel-2 px-3.5 text-sm text-fg ring-1 ring-line outline-none placeholder:text-subtle transition focus:ring-2 focus:ring-accent/60 disabled:opacity-60";
+  "w-full rounded-xl px-3.5 text-sm text-fg ring-1 ring-line outline-none placeholder:text-subtle transition focus:ring-2 focus:ring-accent/60 disabled:opacity-60";
 
-export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...rest} className={clsx(inputClass, "h-10", className)} />;
+function inputSurface(value: unknown): string {
+  if (value === undefined || value === null || String(value) === "") {
+    return "bg-white dark:bg-panel-solid";
+  }
+  return "bg-panel-2";
 }
 
-export function Textarea({ className, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea {...rest} className={clsx(inputClass, "min-h-24 py-2.5 leading-relaxed", className)} />;
+export function Input({ className, value, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
+  return <input {...rest} value={value} className={clsx(inputClass, inputSurface(value), "h-10", className)} />;
+}
+
+export function Textarea({ className, value, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return <textarea {...rest} value={value} className={clsx(inputClass, inputSurface(value), "min-h-24 py-2.5 leading-relaxed", className)} />;
 }
 
 export function Select({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select {...rest} className={clsx(inputClass, "h-10 appearance-none pr-8", className)}>
+    <select {...rest} className={clsx(inputClass, "bg-panel-2 h-10 appearance-none pr-8", className)}>
       {children}
     </select>
   );

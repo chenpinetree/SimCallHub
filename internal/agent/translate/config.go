@@ -373,6 +373,33 @@ func (c Config) Validate() error {
 	return nil
 }
 
+// KeySlot returns the secret storage slot for the active model and region.
+// For Qwen models configured with an explicit Beijing or Singapore Bailian
+// endpoint, keys are stored separately per region so Beijing and Singapore keys
+// never overwrite or leak into each other.
+func (c Config) KeySlot() string {
+	m := strings.TrimSpace(c.Model)
+	if m == "" {
+		m = QwenDefaultModel
+	}
+	if IsDoubaoModel(m) {
+		return m
+	}
+	u, err := url.Parse(strings.TrimSpace(c.URL))
+	if err != nil || u.Host == "" {
+		return m
+	}
+	host := strings.ToLower(u.Host)
+	switch {
+	case strings.Contains(host, ".cn-beijing.maas.aliyuncs.com") || host == "dashscope.aliyuncs.com":
+		return m + "@cn-beijing"
+	case strings.Contains(host, ".ap-southeast-1.maas.aliyuncs.com") || host == "dashscope-intl.aliyuncs.com":
+		return m + "@ap-southeast-1"
+	default:
+		return m
+	}
+}
+
 // isBailianHost reports whether host belongs to Alibaba Cloud Model Studio (Bailian).
 func isBailianHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))

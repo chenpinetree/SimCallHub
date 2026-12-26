@@ -110,7 +110,12 @@ func (s *Server) withTranslateKey(r *http.Request, req translateRequest) (transl
 		cfg.APIKey = strings.TrimSpace(*req.APIKey)
 		return cfg, nil
 	}
-	if v, ok := req.ModelAPIKeys[cfg.Model]; ok {
+	slot := cfg.KeySlot()
+	if v, ok := req.ModelAPIKeys[slot]; ok {
+		cfg.APIKey = strings.TrimSpace(v)
+		return cfg, nil
+	}
+	if v, ok := req.ModelAPIKeys[cfg.Model]; ok && slot == cfg.Model {
 		cfg.APIKey = strings.TrimSpace(v)
 		return cfg, nil
 	}
@@ -118,7 +123,7 @@ func (s *Server) withTranslateKey(r *http.Request, req translateRequest) (transl
 	if err != nil {
 		return cfg, err
 	}
-	cfg.APIKey = stored.ModelAPIKeys[cfg.Model]
+	cfg.APIKey = stored.ModelAPIKeys[slot]
 	llm, err := s.Settings.LLM(r.Context())
 	if err != nil {
 		return cfg, err
@@ -220,9 +225,10 @@ func (s *Server) putTranslate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.ModelAPIKeys) > 0 {
+		slot := cfg.KeySlot()
 		otherKeys := map[string]string{}
 		for m, v := range req.ModelAPIKeys {
-			if m == cfg.Model && req.APIKey != nil {
+			if m == slot && req.APIKey != nil {
 				continue
 			}
 			otherKeys[m] = v
