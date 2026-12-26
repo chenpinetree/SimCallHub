@@ -17,12 +17,13 @@ import { DeviceAvatar, DeviceIdentity } from "../components/DeviceIdentity";
 import { AutoUnlock, PinProtectionNote } from "../components/AutoUnlock";
 import { ESimCard } from "../components/ESimCard";
 
-type DeviceTab = "status" | "sim" | "esim" | "calls" | "maintain";
+type DeviceTab = "status" | "sim" | "esim" | "vowifi" | "calls" | "maintain";
 
 const deviceTabs: { id: DeviceTab; label: string; icon: LucideIcon }[] = [
   { id: "status", label: "状态", icon: Activity },
   { id: "sim", label: "SIM 卡", icon: CreditCard },
   { id: "esim", label: "eSIM", icon: Cpu },
+  { id: "vowifi", label: "VoWiFi", icon: Wifi },
   { id: "calls", label: "通话", icon: PhoneForwarded },
   { id: "maintain", label: "维护", icon: Wrench },
 ];
@@ -98,6 +99,9 @@ export function Device() {
                   <t.icon className={clsx("size-4", tab === t.id && "text-accent")} />
                   {t.label}
                   {t.id === "sim" && d.modem.sim !== "READY" && d.online && <Dot tone={simLabel(d.modem.sim).tone} />}
+                  {t.id === "vowifi" && d.vowifi?.enabled && (
+                    <Dot tone={d.vowifi.state === "registered" ? "ok" : d.vowifi.state === "error" ? "bad" : "warn"} />
+                  )}
                 </button>
               ))}
             </nav>
@@ -124,6 +128,21 @@ export function Device() {
               </div>
             )}
             {tab === "esim" && <ESimCard d={d} />}
+            {tab === "vowifi" && (
+              <>
+                <VoWiFiProbeCard d={d} />
+                <Alert tone="bad" icon={AlertTriangle} title="重要提醒：未开飞行模式时，呼入仍可能走蜂窝漫游">
+                  <ul className="list-disc space-y-1 pl-4">
+                    <li>
+                      <strong>仅开 VoWiFi、未开飞行模式</strong>：主动拨出与发短信会优先走 VoWiFi，但<strong>来电呼入仍可能由运营商通过蜂窝基站下发</strong>。如果该 SIM 卡当前不在发行国家/地区，蜂窝来电将会产生<strong>国际漫游话费</strong>，并非纯 VoWiFi。
+                    </li>
+                    <li>
+                      <strong>如何确认呼入与拨出 100% 走 VoWiFi</strong>：请打开上方「<strong>连上后自动飞行模式</strong>」，并到「<strong>维护</strong>」标签页里面打开「<strong>飞行模式</strong>」。当设备名称旁显示绿色「<strong>VoWiFi 在线</strong>」（且来电弹窗与通话记录带有绿色「<strong>VoWiFi</strong>」标识）时，代表蜂窝射频已关闭，所有呼入、拨出和短信均纯走 VoWiFi 通道。
+                    </li>
+                  </ul>
+                </Alert>
+              </>
+            )}
             {tab === "calls" &&
               (d.online ? (
                 <div className="grid gap-5 lg:grid-cols-2">
@@ -142,7 +161,6 @@ export function Device() {
                   <PowerCard d={d} />
                   {pro && <ScanModeCard d={d} scanModes={status.scanModes} />}
                 </div>
-                <VoWiFiProbeCard d={d} />
                 {pro ? <ConsoleCard d={d} /> : <p className="text-xs text-subtle">切换到专业模式后，这里还有网络制式锁定、服务小区参数和 AT 控制台。</p>}
               </>
             )}
@@ -772,25 +790,30 @@ function VoWiFiProbeCard({ d }: { d: DeviceStatus }) {
           </div>
         )}
 
-        <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-center">
-          <Input
-            value={epdg}
-            onChange={(e) => setEpdg(e.target.value)}
-            disabled={busy || saving || !connected}
-            placeholder="可选：自定义 ePDG 域名或 IP（留空则按 IMSI 自动推导）"
-            className="font-mono text-xs"
-            spellCheck={false}
-          />
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2 rounded-xl bg-panel-2 px-3 py-2 ring-1 ring-line">
-              <span className="text-xs text-muted">EAP-AKA&apos;</span>
-              <Switch checked={akaPrime} onChange={setAkaPrime} label="使用 EAP-AKA'" disabled={busy || saving || !connected} />
-            </div>
-            <div className="flex items-center gap-2 rounded-xl bg-panel-2 px-3 py-2 ring-1 ring-line">
-              <span className="text-xs text-muted">连上后自动飞行模式</span>
-              <Switch checked={autoAirplane} onChange={setAutoAirplane} label="自动飞行模式" disabled={busy || saving || !connected} />
+        <div className="space-y-3">
+          <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-center">
+            <Input
+              value={epdg}
+              onChange={(e) => setEpdg(e.target.value)}
+              disabled={busy || saving || !connected}
+              placeholder="可选：自定义 ePDG 域名或 IP（留空则按 IMSI 自动推导）"
+              className="font-mono text-xs"
+              spellCheck={false}
+            />
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2 rounded-xl bg-panel-2 px-3 py-2 ring-1 ring-line">
+                <span className="text-xs text-muted">兼容鉴权 (EAP-AKA&apos;)</span>
+                <Switch checked={akaPrime} onChange={setAkaPrime} label="兼容鉴权 (EAP-AKA')" disabled={busy || saving || !connected} />
+              </div>
+              <div className="flex items-center gap-2 rounded-xl bg-panel-2 px-3 py-2 ring-1 ring-line">
+                <span className="text-xs text-muted">连上后自动飞行模式</span>
+                <Switch checked={autoAirplane} onChange={setAutoAirplane} label="自动飞行模式" disabled={busy || saving || !connected} />
+              </div>
             </div>
           </div>
+          <p className="text-xs text-muted">
+            兼容鉴权 (EAP-AKA&apos;)：绝大多数 SIM 卡保持关闭就能用；如果一直连不上、探测提示身份验证被拒，再打开它切换新版验证方式。
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
