@@ -9,6 +9,7 @@ export const defaultSubUserPermissions: UserPermissions = {
   logs: false,
   settingsNotify: false,
   settingsAssistant: false,
+  settingsTranslate: false,
   settingsSip: false,
   settingsCloud: false,
   settingsClassifier: false,
@@ -43,6 +44,7 @@ export function hasAnySettingsPerm(session?: SessionInfo): boolean {
   return (
     p.settingsNotify ||
     p.settingsAssistant ||
+    p.settingsTranslate ||
     p.settingsSip ||
     p.settingsCloud ||
     p.settingsClassifier ||

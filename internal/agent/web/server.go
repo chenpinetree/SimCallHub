@@ -126,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 	cloudPerm := perm("settingsCloud")
 	notifyPerm := perm("settingsNotify")
 	assistantPerm := perm("settingsAssistant")
+	translatePerm := perm("settingsTranslate")
 
 	api("GET /api/session", s.session)
 	api("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
@@ -205,6 +206,7 @@ func (s *Server) Handler() http.Handler {
 
 	s.routeCalls(callPerm)
 	s.routeAssistant(assistantPerm, callPerm)
+	s.routeTranslate(translatePerm, callPerm)
 	s.routeNotify(notifyPerm)
 	s.routeContacts(contactPerm)
 

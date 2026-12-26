@@ -253,6 +253,12 @@ export const callAudio = {
   setMuted(muted: boolean) {
     set({ muted, level: muted ? 0 : state.level });
   },
+
+  sendControl(msg: unknown) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+    }
+  },
 };
 
 export function useCallAudio(): AudioSnapshot {

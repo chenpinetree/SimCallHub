@@ -12,6 +12,7 @@ import (
 	"github.com/chenpinetree/SimCallHub/internal/agent/notify"
 	"github.com/chenpinetree/SimCallHub/internal/agent/secret"
 	"github.com/chenpinetree/SimCallHub/internal/agent/store"
+	"github.com/chenpinetree/SimCallHub/internal/agent/translate"
 )
 
 func open(t *testing.T) (*Settings, *store.Store) {
@@ -192,6 +193,32 @@ func TestAssistantPerModelKeysAndLegacyMigration(t *testing.T) {
 		t.Fatalf("switched back to Doubao APIKey = %q, err=%v", switched.APIKey, err)
 	}
 	_ = st
+}
+
+func TestTranslatePerModelKeys(t *testing.T) {
+	s, _ := open(t)
+	ctx := context.Background()
+
+	qwenCfg := translate.DefaultConfig()
+	qwenKey := "sk-tr-qwen"
+	if err := s.SetTranslate(ctx, qwenCfg, &qwenKey); err != nil {
+		t.Fatal(err)
+	}
+
+	doubaoCfg := translate.DefaultConfig()
+	doubaoCfg.Model = translate.DoubaoDefaultModel
+	doubaoKey := "volc-tr-doubao"
+	if err := s.SetTranslate(ctx, doubaoCfg, &doubaoKey); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.Translate(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.APIKey != doubaoKey || got.ModelAPIKeys[translate.QwenDefaultModel] != qwenKey {
+		t.Fatalf("Translate keys mismatch: active=%q, map=%+v", got.APIKey, got.ModelAPIKeys)
+	}
 }
 
 // Before there were several channels, the push rules were saved with the

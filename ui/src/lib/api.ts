@@ -131,7 +131,82 @@ export interface DeviceStatus {
   calls: LiveCall[];
   audio: { active: boolean; listeners: number; error?: string; rxPerSecond: number; maxGapMs: number; micFrames: number; fillFrames: number };
   assistant: AssistantLive;
+  translate?: TranslateLive;
   vowifi?: VoWiFiStatus;
+}
+
+export interface TranslateLine {
+  role: "caller" | "me";
+  original: string;
+  translated: string;
+  final?: boolean;
+  at: string;
+}
+
+export interface TranslateLive {
+  active: boolean;
+  model: string;
+  listenTarget: string;
+  speakEnabled: boolean;
+  speakTarget: string;
+  sourceLang: string;
+  origVolume: number;
+  transVolume: number;
+  error?: string;
+  lines: TranslateLine[];
+}
+
+export interface TranslateLanguage {
+  code: string;
+  name: string;
+  native?: string;
+}
+
+export interface TranslateConfig {
+  enabled: boolean;
+  model: string;
+  url: string;
+  modelUrls?: Record<string, string>;
+  voiceClone: boolean;
+  cloneFrequency: "once" | "always";
+  voice: string;
+  ttsResourceId: string;
+  speechRate: number;
+  defaultListenTarget: string;
+  defaultSpeakTarget: string;
+  defaultSourceLang: string;
+  defaultOrigVolume: number;
+  defaultTransVolume: number;
+  showSubtitles: boolean;
+  phrases?: Record<string, string>;
+}
+
+export interface TranslateSettings extends TranslateConfig {
+  endpoint: string;
+  derivedEndpoint: string;
+  workspaceId: string;
+  models: string[];
+  hasOwnKey: boolean;
+  ownKeyHint: string;
+  modelKeyHints: Record<string, string>;
+  hasSharedKey: boolean;
+  supportedLanguages: Record<string, TranslateLanguage[]>;
+  problem: string;
+}
+
+export interface TranslateCallOptions {
+  enabled: boolean;
+  model: string;
+  isDoubao: boolean;
+  voiceClone: boolean;
+  defaultListenTarget: string;
+  defaultSpeakTarget: string;
+  defaultSourceLang: string;
+  defaultOrigVolume: number;
+  defaultTransVolume: number;
+  showSubtitles: boolean;
+  supportedLanguages: TranslateLanguage[];
+  problem: string;
 }
 
 export interface TranscriptLine {
@@ -598,6 +673,7 @@ export interface UserPermissions {
   logs: boolean;
   settingsNotify: boolean;
   settingsAssistant: boolean;
+  settingsTranslate: boolean;
   settingsSip: boolean;
   settingsCloud: boolean;
   settingsClassifier: boolean;

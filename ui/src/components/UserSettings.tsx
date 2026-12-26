@@ -54,6 +54,7 @@ const mainPermItems: { key: keyof UserPermissions; label: string; hint: string }
 const settingsPermItems: { key: keyof UserPermissions; label: string; hint: string }[] = [
   { key: "settingsNotify", label: "消息推送", hint: "Telegram、飞书、钉钉、企业微信推送规则" },
   { key: "settingsAssistant", label: "AI 接听", hint: "AI 语音代接与语音留言设置" },
+  { key: "settingsTranslate", label: "同声翻译", hint: "通话实时同声翻译模型与语种设置" },
   { key: "settingsSip", label: "SIP 电话", hint: "VoIP 分机账号与连接状态管理" },
   { key: "settingsCloud", label: "iOS 与云中继", hint: "直连 / 云中继切换与 App 配对" },
   { key: "settingsClassifier", label: "智能分类", hint: "大模型配置、分类规则与调用记录" },
@@ -69,6 +70,7 @@ const allPermLabels: Record<keyof UserPermissions, string> = {
   logs: "日志",
   settingsNotify: "设置·消息推送",
   settingsAssistant: "设置·AI接听",
+  settingsTranslate: "设置·同声翻译",
   settingsSip: "设置·SIP电话",
   settingsCloud: "设置·云中继",
   settingsClassifier: "设置·智能分类",

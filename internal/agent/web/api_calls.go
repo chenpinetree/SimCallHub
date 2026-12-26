@@ -328,6 +328,15 @@ func (s *Server) callAudio(w http.ResponseWriter, r *http.Request) {
 			}
 			if kind == websocket.MessageBinary && len(data) > 0 && len(data) <= 8000 {
 				stream.Write(data)
+			} else if kind == websocket.MessageText && len(data) > 0 && len(data) <= 1024 {
+				var ctrl struct {
+					Type        string  `json:"type"`
+					OrigVolume  float64 `json:"origVolume"`
+					TransVolume float64 `json:"transVolume"`
+				}
+				if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "translate_volume" {
+					svc.SetTranslateVolumes(ctrl.OrigVolume, ctrl.TransVolume)
+				}
 			}
 		}
 	}()

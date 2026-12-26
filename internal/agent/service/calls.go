@@ -580,9 +580,16 @@ func (a *AudioStream) Write(pcm []byte) error {
 	a.svc.audioMu.Lock()
 	b := a.svc.audio
 	speaker := a.svc.speaker == a && a.svc.ai == nil
+	tr := a.svc.translator
 	a.svc.audioMu.Unlock()
 	if b == nil || !speaker {
 		return nil // no call audio yet, another browser holds the mic, or the assistant talks
+	}
+	if tr != nil {
+		pcm = tr.ProcessTX(pcm)
+		if pcm == nil {
+			return nil
+		}
 	}
 	frame := append([]byte(nil), pcm...)
 	select {
@@ -758,13 +765,18 @@ func (s *Service) pumpAudio(b *audioBridge) {
 					default:
 					}
 				}
+				tr := s.translator
 				if len(s.listeners) > 0 {
 					heard := frame
-					select {
-					case speech := <-b.monitor:
-						heard = append([]byte(nil), frame...)
-						mix(heard, speech)
-					default:
+					if tr != nil && s.ai == nil {
+						heard = tr.ProcessRX(frame)
+					} else {
+						select {
+						case speech := <-b.monitor:
+							heard = append([]byte(nil), frame...)
+							mix(heard, speech)
+						default:
+						}
 					}
 					for l := range s.listeners {
 						select {
@@ -912,9 +924,13 @@ func (s *Service) paceUplink(b *audioBridge) {
 
 func (s *Service) stopAudio(ctx context.Context, m *modem.Modem) {
 	s.audioMu.Lock()
-	b, ai := s.audio, s.ai
+	b, ai, tr := s.audio, s.ai, s.translator
 	s.audio = nil
+	s.translator = nil
 	s.audioMu.Unlock()
+	if tr != nil {
+		_ = tr.Close()
+	}
 	if ai != nil {
 		s.endAssistant(ai)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/chenpinetree/SimCallHub/internal/agent/notify"
 	"github.com/chenpinetree/SimCallHub/internal/agent/secret"
 	"github.com/chenpinetree/SimCallHub/internal/agent/store"
+	"github.com/chenpinetree/SimCallHub/internal/agent/translate"
 )
 
 const (
@@ -27,6 +28,8 @@ const (
 	keyLLMAPIKey       = "llm.api_key"
 	keyAssistant       = "assistant"
 	keyAssistantAPIKey = "assistant.api_key"
+	keyTranslate       = "translate"
+	keyTranslateAPIKey = "translate.api_key"
 	keyTelegram        = "notify.telegram"
 	keyTelegramToken   = "notify.telegram.token"
 	// keyNotifyRules holds what is pushed. Before there were several
@@ -349,6 +352,81 @@ func (s *Settings) SetAssistantModelKeys(ctx context.Context, keys map[string]st
 			continue
 		}
 		if err := s.setSecret(ctx, assistantModelAPIKey(m), strings.TrimSpace(val)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func translateModelAPIKey(model string) string {
+	return keyTranslateAPIKey + "." + strings.ToLower(strings.TrimSpace(model))
+}
+
+// Translate returns the real-time call translation configuration.
+func (s *Settings) Translate(ctx context.Context) (translate.Config, error) {
+	cfg := translate.DefaultConfig()
+	if _, err := s.getJSON(ctx, keyTranslate, &cfg); err != nil {
+		return cfg, err
+	}
+	cfg.Normalize()
+
+	seen := map[string]struct{}{}
+	candidates := make([]string, 0, len(translate.Models)+len(cfg.ModelURLs)+1)
+	addCandidate := func(m string) {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			return
+		}
+		if _, ok := seen[m]; ok {
+			return
+		}
+		seen[m] = struct{}{}
+		candidates = append(candidates, m)
+	}
+	for _, m := range translate.Models {
+		addCandidate(m)
+	}
+	addCandidate(cfg.Model)
+	for m := range cfg.ModelURLs {
+		addCandidate(m)
+	}
+
+	cfg.ModelAPIKeys = make(map[string]string)
+	for _, m := range candidates {
+		k, err := s.secret(ctx, translateModelAPIKey(m))
+		if err != nil {
+			return cfg, fmt.Errorf("读取同声翻译的 API Key：%w", err)
+		}
+		if k != "" {
+			cfg.ModelAPIKeys[m] = k
+		}
+	}
+	cfg.APIKey = cfg.ModelAPIKeys[cfg.Model]
+	return cfg, nil
+}
+
+// SetTranslate saves the real-time call translation configuration.
+func (s *Settings) SetTranslate(ctx context.Context, cfg translate.Config, apiKey *string) error {
+	cfg.Normalize()
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if apiKey != nil {
+		if err := s.setSecret(ctx, translateModelAPIKey(cfg.Model), *apiKey); err != nil {
+			return err
+		}
+	}
+	return s.setJSON(ctx, keyTranslate, cfg)
+}
+
+// SetTranslateModelKeys persists per-model API keys for translation models.
+func (s *Settings) SetTranslateModelKeys(ctx context.Context, keys map[string]string) error {
+	for model, val := range keys {
+		m := strings.TrimSpace(model)
+		if m == "" {
+			continue
+		}
+		if err := s.setSecret(ctx, translateModelAPIKey(m), strings.TrimSpace(val)); err != nil {
 			return err
 		}
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/chenpinetree/SimCallHub/internal/agent/modem"
 	"github.com/chenpinetree/SimCallHub/internal/agent/pdu"
 	"github.com/chenpinetree/SimCallHub/internal/agent/store"
+	"github.com/chenpinetree/SimCallHub/internal/agent/translate"
 	"github.com/chenpinetree/SimCallHub/internal/agent/transport"
 	"github.com/chenpinetree/SimCallHub/internal/agent/vowifi"
 )
@@ -104,6 +105,7 @@ type Snapshot struct {
 	Calls      []CallInfo
 	Audio      AudioState
 	Assistant  AssistantState
+	Translate  translate.State
 	VoWiFi     vowifi.Status
 }
 
@@ -139,11 +141,12 @@ type Service struct {
 	calls callState
 	port  io.ReadWriteCloser
 
-	audioMu   sync.Mutex
-	audio     *audioBridge
-	listeners map[*AudioStream]bool
-	speaker   *AudioStream
-	ai        *AssistantCall // the assistant's end of the call, if it has one
+	audioMu    sync.Mutex
+	audio      *audioBridge
+	listeners  map[*AudioStream]bool
+	speaker    *AudioStream
+	ai         *AssistantCall // the assistant's end of the call, if it has one
+	translator *translate.Bridge
 
 	// Recovery state, used only by the goroutine running Run.
 	lastHang     time.Time

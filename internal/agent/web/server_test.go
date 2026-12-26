@@ -1093,3 +1093,34 @@ func TestAssistantDerivedEndpointAndPerModelKeys(t *testing.T) {
 		t.Fatalf("Qwen Endpoint leaked ByteDance URL: %q", qwenOut.Endpoint)
 	}
 }
+
+func TestTranslateSettingsAPIAndPerModelKeys(t *testing.T) {
+	e := newTestEnv(t)
+	e.login(t)
+
+	var out translateSettingsJSON
+	if code := e.call(t, "PUT", "/api/settings/translate", map[string]any{
+		"enabled":             true,
+		"model":               "qwen3.8-livetranslate-flash-realtime",
+		"voiceClone":          true,
+		"cloneFrequency":      "once",
+		"defaultListenTarget": "zh",
+		"defaultSpeakTarget":  "en",
+		"defaultSourceLang":   "auto",
+		"defaultOrigVolume":   0.25,
+		"defaultTransVolume":  1.0,
+		"showSubtitles":       true,
+		"apiKey":              "sk-tr-qwen-1111",
+		"modelApiKeys": map[string]string{
+			"doubao-ast-2.0": "volc-tr-doubao-2222",
+		},
+	}, &out); code != http.StatusOK {
+		t.Fatalf("put translate = %d", code)
+	}
+	if out.ModelKeyHints["qwen3.8-livetranslate-flash-realtime"] == "" || out.ModelKeyHints["doubao-ast-2.0"] == "" {
+		t.Fatalf("expected both translate model key hints, got %+v", out.ModelKeyHints)
+	}
+	if len(out.SupportedLanguages["qwen3.8-livetranslate-flash-realtime"]) != 29 || len(out.SupportedLanguages["doubao-ast-2.0"]) != 16 {
+		t.Fatalf("unexpected supportedLanguages sizes: %+v", out.SupportedLanguages)
+	}
+}

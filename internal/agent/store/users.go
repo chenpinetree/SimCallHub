@@ -33,6 +33,7 @@ type UserPermissions struct {
 	Logs               bool `json:"logs"`
 	SettingsNotify     bool `json:"settingsNotify"`
 	SettingsAssistant  bool `json:"settingsAssistant"`
+	SettingsTranslate  bool `json:"settingsTranslate"`
 	SettingsSIP        bool `json:"settingsSip"`
 	SettingsCloud      bool `json:"settingsCloud"`
 	SettingsClassifier bool `json:"settingsClassifier"`
@@ -50,6 +51,7 @@ func AllPermissions() UserPermissions {
 		Logs:               true,
 		SettingsNotify:     true,
 		SettingsAssistant:  true,
+		SettingsTranslate:  true,
 		SettingsSIP:        true,
 		SettingsCloud:      true,
 		SettingsClassifier: true,
@@ -115,6 +117,8 @@ func (u User) HasPerm(key string) bool {
 		return p.SettingsNotify
 	case "settingsAssistant":
 		return p.SettingsAssistant
+	case "settingsTranslate":
+		return p.SettingsTranslate
 	case "settingsSip":
 		return p.SettingsSIP
 	case "settingsCloud":

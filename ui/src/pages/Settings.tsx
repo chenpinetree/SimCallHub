@@ -2,8 +2,8 @@ import clsx from "clsx";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ArrowRight, BellRing, Bot, Brain, CheckCircle2, Cloud, CreditCard, Cpu, Eye, FlaskConical, Monitor, Moon, Palette, PhoneCall, Plus, RotateCcw, Save, ScrollText, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, Users, Wand2, type LucideIcon } from "lucide-react";
-import { api, ApiError, type AssistantSettings, type Category, type ClassifierConfig, type ClassifierSettings, type ClassifyLog, type CloudSettings, type Finding, type PermissionKey, type SipSettings } from "../lib/api";
+import { ArrowRight, BellRing, Bot, Brain, CheckCircle2, Cloud, CreditCard, Cpu, Eye, FlaskConical, Languages, Monitor, Moon, Palette, PhoneCall, Plus, RotateCcw, Save, ScrollText, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Trash2, Users, Wand2, type LucideIcon } from "lucide-react";
+import { api, ApiError, type AssistantSettings, type Category, type ClassifierConfig, type ClassifierSettings, type ClassifyLog, type CloudSettings, type Finding, type PermissionKey, type SipSettings, type TranslateSettings } from "../lib/api";
 import { CLASSIFIER_PROMPT_CHANGED_KEY, renameCategoryOrder } from "../lib/categories";
 import { hasPerm, useSession } from "../lib/auth";
 import { knownDevices } from "../lib/devices";
@@ -17,17 +17,19 @@ import { ClassifyLogDetail } from "../components/ClassifyLog";
 import { DeviceIdentity } from "../components/DeviceIdentity";
 import { AutoUnlock, PinProtectionNote } from "../components/AutoUnlock";
 import { AssistantSection } from "../components/AssistantSettings";
+import { TranslateSection } from "../components/TranslateSettings";
 import { activeChannels, NotifySection, useNotify } from "../components/NotifySettings";
 import { SipSection } from "../components/SipSettings";
 import { CloudSection } from "../components/CloudSettings";
 import { UserSettingsSection } from "../components/UserSettings";
 
-type Tab = "users" | "notify" | "assistant" | "sip" | "cloud" | "classifier" | "devices" | "general";
+type Tab = "users" | "notify" | "assistant" | "translate" | "sip" | "cloud" | "classifier" | "devices" | "general";
 
 const allTabs: { id: Tab; label: string; hint: string; icon: LucideIcon; perm: PermissionKey }[] = [
   { id: "users", label: "账号管理", hint: "管理员账号、子账号与功能/设备权限", icon: Users, perm: "admin" },
   { id: "notify", label: "消息推送", hint: "Telegram、飞书、钉钉、企业微信", icon: BellRing, perm: "settingsNotify" },
   { id: "assistant", label: "AI 接听", hint: "自动接电话、问来意", icon: Bot, perm: "settingsAssistant" },
+  { id: "translate", label: "同声翻译", hint: "通话实时双向同声翻译与声音复刻", icon: Languages, perm: "settingsTranslate" },
   { id: "sip", label: "SIP 电话", hint: "手机/电脑软电话 VoIP 分机连接与状态", icon: PhoneCall, perm: "settingsSip" },
   { id: "cloud", label: "iOS 与云中继", hint: "免费直连 / 付费云中继与 APNs 唤醒", icon: Cloud, perm: "settingsCloud" },
   { id: "classifier", label: "智能分类", hint: "大模型、类别、调用记录", icon: Brain, perm: "settingsClassifier" },
@@ -54,18 +56,21 @@ export function SettingsPage() {
 
   const canNotify = hasPerm(session, "settingsNotify");
   const canAssistant = hasPerm(session, "settingsAssistant");
+  const canTranslate = hasPerm(session, "settingsTranslate");
   const canSip = hasPerm(session, "settingsSip");
   const canCloud = hasPerm(session, "settingsCloud");
   const canClassifier = hasPerm(session, "settingsClassifier");
 
   const { data: notify } = useNotify(canNotify);
   const { data: assistant } = useQuery({ queryKey: ["assistant"], queryFn: () => api.get<AssistantSettings>("/api/settings/assistant"), enabled: canAssistant });
+  const { data: translate } = useQuery({ queryKey: ["translate"], queryFn: () => api.get<TranslateSettings>("/api/settings/translate"), enabled: canTranslate });
   const { data: sipSettings } = useQuery<SipSettings>({ queryKey: ["sip-settings"], queryFn: () => api.get<SipSettings>("/api/settings/sip"), enabled: canSip });
   const { data: cloudSettings } = useQuery<CloudSettings>({ queryKey: ["cloud-settings"], queryFn: () => api.get<CloudSettings>("/api/settings/cloud"), enabled: canCloud });
   const { data: classifier } = useQuery({ queryKey: ["classifier"], queryFn: () => api.get<ClassifierSettings>("/api/settings/classifier"), enabled: canClassifier });
   const state: Partial<Record<Tab, boolean | undefined>> = {
     notify: notify && activeChannels(notify) > 0,
     assistant: assistant?.enabled || assistant?.voicemail?.enabled,
+    translate: translate?.enabled,
     sip: sipSettings?.clients && sipSettings.clients.length > 0,
     cloud: cloudSettings?.mode === "cloud",
     classifier: classifier?.enabled,
@@ -118,6 +123,7 @@ export function SettingsPage() {
           {tab === "users" && <UserSettingsSection />}
           {tab === "notify" && <NotifySection />}
           {tab === "assistant" && <AssistantSection />}
+          {tab === "translate" && <TranslateSection />}
           {tab === "sip" && <SipSection />}
           {tab === "cloud" && <CloudSection />}
           {tab === "classifier" && <ClassifierSection />}

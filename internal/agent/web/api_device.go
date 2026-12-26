@@ -12,6 +12,7 @@ import (
 	"github.com/chenpinetree/SimCallHub/internal/agent/service"
 	"github.com/chenpinetree/SimCallHub/internal/agent/settings"
 	"github.com/chenpinetree/SimCallHub/internal/agent/store"
+	"github.com/chenpinetree/SimCallHub/internal/agent/translate"
 	"github.com/chenpinetree/SimCallHub/internal/agent/vowifi"
 )
 
@@ -54,9 +55,10 @@ type deviceJSON struct {
 	Identity   identityJSON  `json:"identity"`
 	Health     healthJSON    `json:"health"`
 	Calls      []callJSON    `json:"calls"`
-	Audio      audioJSON     `json:"audio"`
-	Assistant  assistantJSON `json:"assistant"`
-	VoWiFi     vowifi.Status `json:"vowifi"`
+	Audio      audioJSON        `json:"audio"`
+	Assistant  assistantJSON    `json:"assistant"`
+	Translate  *translate.State `json:"translate,omitempty"`
+	VoWiFi     vowifi.Status    `json:"vowifi"`
 }
 
 type recoveryJSON struct {
@@ -218,6 +220,13 @@ func (s *Server) liveDevice(out *deviceJSON, snap service.Snapshot) {
 	out.Health = toHealthJSON(snap, time.Now())
 	out.Calls, out.Audio = s.toCallsJSON(snap)
 	out.Assistant = toAssistantJSON(snap.Assistant)
+	if snap.Translate.Active || snap.Translate.Error != "" || len(snap.Translate.Lines) > 0 {
+		tr := snap.Translate
+		if tr.Lines == nil {
+			tr.Lines = []translate.SubtitleLine{}
+		}
+		out.Translate = &tr
+	}
 	out.VoWiFi = snap.VoWiFi
 	out.Connected, out.Endpoint, out.LastError, out.SMSReady = snap.Connected, snap.Endpoint, snap.LastError, snap.SMSReady
 	out.LastSync, out.PINBlocked = timePtr(snap.LastSync), snap.PINBlocked
