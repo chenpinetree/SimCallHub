@@ -2,8 +2,8 @@
 
 [中文](README.md)
 
-**Smart 4G/5G Cellular Voice Gateway & SMS Hub (v1.4.11)**  
-Built in Go with an embedded React Web UI and SQLite: native SIP VoIP PBX, auto-connected browser call audio, iOS direct/cloud-relay dual mode, SGP.22 eSIM management, realtime AI call answering, privacy-first LLM SMS classification, RBAC multi-user accounts, and multi-channel notifications.
+**Smart 4G/5G Cellular Voice Gateway & SMS Hub (v1.7.6)**  
+Built in Go with an embedded React Web UI and SQLite: native SIP VoIP PBX, auto-connected browser call audio, Wi-Fi Calling (VoWiFi), real-time bidirectional call simultaneous translation (Qwen & Doubao), iOS direct/cloud-relay dual mode, SGP.22 eSIM management, realtime AI call answering, privacy-first LLM SMS classification, RBAC multi-user accounts, and multi-channel notifications.
 
 - **Official Website**: [https://www.sim-callhub.com](https://www.sim-callhub.com)
 
@@ -56,6 +56,16 @@ Built in Go with an embedded React Web UI and SQLite: native SIP VoIP PBX, auto-
 - **User-Space USB**: Talks directly to `/dev/bus/usb` without kernel `option.ko` serial drivers (ideal for Synology DSM 7.x), with automatic reconnect on USB drops.
 - **Modem & SIM Tooling**: Supports SIM PIN/PUK unlock and auto-unlock on boot, serving cell info, web AT command console, and live operational logs.
 
+### 11. Wi-Fi Calling (VoWiFi)
+- **Pure-Go User-Space Dual-Layer IPsec Stack**: Implements IKEv2 (EAP-AKA / EAP-AKA' with USIM/ISIM APDU authentication) and a user-space ESP tunnel with zero kernel dependencies, connecting directly to carrier ePDG and IMS cores over your host Wi-Fi or wired network.
+- **Roaming-Free Calls & SMS** (requires carrier VoWiFi support on your SIM): Place and receive voice calls and SMS purely over Wi-Fi/Ethernet even without cellular coverage, while traveling abroad, or with the modem in **Airplane Mode** to avoid international roaming charges.
+- **Dedicated Diagnostics & Channel Indicator**: Includes a dedicated "VoWiFi" tab per device with live ePDG/IMS connectivity probing, optional auto-Airplane-Mode on registration, and green `VoWiFi` badges on incoming call popups and call logs.
+
+### 12. Real-Time Bidirectional Call Simultaneous Translation
+- **Built-In Dual Translation Engines**: Integrates **Alibaba Qwen `Qwen3.8 LiveTranslate`** (60-language auto-detection, 29 speech-output languages) and **Volcengine Doubao AST 2.0** (48 languages + 9 Chinese dialects, Chinese-English bidirectional auto-reversal, and custom hotword/glossary support).
+- **Real-Time Voice Cloning & Two-Way Speech**: Automatically detects the remote caller's language and translates it in real time, while translating your speech into the caller's language **cloning your own voice** (the caller hears only the translated audio); supports per-model and per-region encrypted WorkspaceId and API Key storage.
+- **In-Call Mixing & Live Bilingual Subtitles**: Toggle directly from the call bar with dual real-time sliders for **Caller Original Volume** and **Translated Audio Volume**, on-the-fly target language switching, and collapsible live bilingual subtitles.
+
 ---
 
 ## 📲 iOS Companion App
@@ -89,7 +99,7 @@ version: '3.8'
 
 services:
   simcallhub:
-    image: simcallhub:v1.4.11
+    image: simcallhub:v1.7.6
     container_name: simcallhub
     restart: unless-stopped
     privileged: true
