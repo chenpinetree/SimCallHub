@@ -288,9 +288,18 @@ func (s *Settings) Assistant(ctx context.Context) (assistant.Config, error) {
 	}
 	for _, m := range assistant.Models {
 		addCandidate(m)
+		if !strings.Contains(strings.ToLower(m), "doubao") && !strings.Contains(strings.ToLower(m), "seeduplex") {
+			addCandidate(m + "@cn-beijing")
+			addCandidate(m + "@ap-southeast-1")
+			addCandidate(m + "@custom")
+		}
 	}
 	addCandidate(cfg.Model)
+	addCandidate(cfg.KeySlot())
 	for m := range cfg.ModelURLs {
+		if strings.HasPrefix(m, "__") {
+			continue
+		}
 		addCandidate(m)
 	}
 
@@ -305,19 +314,20 @@ func (s *Settings) Assistant(ctx context.Context) (assistant.Config, error) {
 		}
 	}
 
-	// Legacy fallback: migrate/read old single-slot key for the active model if
-	// no per-model key has been stored for it yet.
-	if cfg.Model != "" && cfg.ModelAPIKeys[cfg.Model] == "" {
+	slot := cfg.KeySlot()
+	// Legacy fallback: migrate/read old single-slot key for the active model only
+	// when using its default ("auto") slot and no per-model key is stored yet.
+	if slot == cfg.Model && cfg.Model != "" && cfg.ModelAPIKeys[slot] == "" {
 		legacyKey, err := s.secret(ctx, keyAssistantAPIKey)
 		if err != nil {
 			return cfg, fmt.Errorf("读取 AI 接听的 API Key：%w", err)
 		}
 		if legacyKey != "" {
-			cfg.ModelAPIKeys[cfg.Model] = legacyKey
+			cfg.ModelAPIKeys[slot] = legacyKey
 		}
 	}
 
-	cfg.APIKey = cfg.ModelAPIKeys[cfg.Model]
+	cfg.APIKey = cfg.ModelAPIKeys[slot]
 	return cfg, nil
 }
 
@@ -329,7 +339,7 @@ func (s *Settings) SetAssistant(ctx context.Context, cfg assistant.Config, apiKe
 		return err
 	}
 	if apiKey != nil {
-		if err := s.setSecret(ctx, assistantModelAPIKey(cfg.Model), *apiKey); err != nil {
+		if err := s.setSecret(ctx, assistantModelAPIKey(cfg.KeySlot()), *apiKey); err != nil {
 			return err
 		}
 		if *apiKey == "" {
@@ -388,11 +398,15 @@ func (s *Settings) Translate(ctx context.Context) (translate.Config, error) {
 		if !translate.IsDoubaoModel(m) {
 			addCandidate(m + "@cn-beijing")
 			addCandidate(m + "@ap-southeast-1")
+			addCandidate(m + "@custom")
 		}
 	}
 	addCandidate(cfg.Model)
 	addCandidate(cfg.KeySlot())
 	for m := range cfg.ModelURLs {
+		if strings.HasPrefix(m, "__") {
+			continue
+		}
 		addCandidate(m)
 	}
 

@@ -120,7 +120,12 @@ func (s *Server) withAssistantKey(r *http.Request, req assistantRequest) (assist
 		cfg.APIKey = strings.TrimSpace(*req.APIKey)
 		return cfg, nil
 	}
-	if v, ok := req.ModelAPIKeys[cfg.Model]; ok {
+	slot := cfg.KeySlot()
+	if v, ok := req.ModelAPIKeys[slot]; ok {
+		cfg.APIKey = strings.TrimSpace(v)
+		return cfg, nil
+	}
+	if v, ok := req.ModelAPIKeys[cfg.Model]; ok && slot == cfg.Model {
 		cfg.APIKey = strings.TrimSpace(v)
 		return cfg, nil
 	}
@@ -128,8 +133,8 @@ func (s *Server) withAssistantKey(r *http.Request, req assistantRequest) (assist
 	if err != nil {
 		return cfg, err
 	}
-	cfg.APIKey = stored.ModelAPIKeys[cfg.Model]
-	// The key used is the model's own or the classifier's; either may
+	cfg.APIKey = stored.ModelAPIKeys[slot]
+	// The key used is the model/region's own or the classifier's; either may
 	// go to the endpoint it was saved for, or to Bailian/Doubao itself.
 	llm, err := s.Settings.LLM(r.Context())
 	if err != nil {
@@ -143,7 +148,11 @@ func (s *Server) withAssistantKey(r *http.Request, req assistantRequest) (assist
 		return cfg, nil // Validate reports it; nothing is sent
 	}
 	host := hostOf(target)
-	prevModelCfg := assistant.Config{Model: cfg.Model, URL: stored.ModelURLs[cfg.Model]}
+	prevURL := stored.ModelURLs[slot]
+	if prevURL == "" {
+		prevURL = stored.ModelURLs[cfg.Model]
+	}
+	prevModelCfg := assistant.Config{Model: cfg.Model, URL: prevURL}
 	if prevModelCfg.URL == "" && cfg.Model == stored.Model {
 		prevModelCfg.URL = stored.URL
 	}
@@ -226,9 +235,10 @@ func (s *Server) putAssistant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.ModelAPIKeys) > 0 {
+		slot := cfg.KeySlot()
 		otherKeys := map[string]string{}
 		for m, v := range req.ModelAPIKeys {
-			if m == cfg.Model && req.APIKey != nil {
+			if m == slot && req.APIKey != nil {
 				continue
 			}
 			otherKeys[m] = v

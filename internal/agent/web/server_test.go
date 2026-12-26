@@ -1092,6 +1092,52 @@ func TestAssistantDerivedEndpointAndPerModelKeys(t *testing.T) {
 	if strings.Contains(qwenOut.Endpoint, "bytedance.com") {
 		t.Fatalf("Qwen Endpoint leaked ByteDance URL: %q", qwenOut.Endpoint)
 	}
+
+	// Save separate Beijing and Singapore keys for Assistant Qwen3.8 and verify isolation.
+	if code := e.call(t, "PUT", "/api/settings/assistant", map[string]any{
+		"enabled":        false,
+		"ringDelaySec":   10,
+		"greeting":       "你好",
+		"model":          "qwen3.8-omni-flash-realtime",
+		"url":            "wss://ws-bj.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime",
+		"voice":          "Tina",
+		"maxDurationSec": 180,
+		"speechRate":     1.1,
+		"style":          "warm",
+		"dailyLimit":     20,
+		"perCallerMax":   3,
+		"maxTurns":       12,
+		"record":         "assistant",
+		"keepDays":       90,
+		"apiKey":         "sk-asst-bj-1111",
+	}, &qwenOut); code != http.StatusOK {
+		t.Fatalf("put assistant bj = %d", code)
+	}
+	if code := e.call(t, "PUT", "/api/settings/assistant", map[string]any{
+		"enabled":        false,
+		"ringDelaySec":   10,
+		"greeting":       "你好",
+		"model":          "qwen3.8-omni-flash-realtime",
+		"url":            "wss://ws-sg.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime",
+		"voice":          "Tina",
+		"maxDurationSec": 180,
+		"speechRate":     1.1,
+		"style":          "warm",
+		"dailyLimit":     20,
+		"perCallerMax":   3,
+		"maxTurns":       12,
+		"record":         "assistant",
+		"keepDays":       90,
+		"apiKey":         "sk-asst-sg-2222",
+	}, &qwenOut); code != http.StatusOK {
+		t.Fatalf("put assistant sg = %d", code)
+	}
+	bjHint := qwenOut.ModelKeyHints["qwen3.8-omni-flash-realtime@cn-beijing"]
+	sgHint := qwenOut.ModelKeyHints["qwen3.8-omni-flash-realtime@ap-southeast-1"]
+	autoHint := qwenOut.ModelKeyHints["qwen3.8-omni-flash-realtime"]
+	if bjHint == "" || sgHint == "" || autoHint == "" || bjHint == sgHint || bjHint == autoHint {
+		t.Fatalf("expected distinct auto/bj/sg assistant keys, got auto=%q bj=%q sg=%q", autoHint, bjHint, sgHint)
+	}
 }
 
 func TestTranslateSettingsAPIAndPerModelKeys(t *testing.T) {

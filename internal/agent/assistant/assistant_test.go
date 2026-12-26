@@ -323,6 +323,33 @@ func TestValidateRejectsNonConversationModels(t *testing.T) {
 	}
 }
 
+func TestAssistantKeySlotAndNoRegionFallback(t *testing.T) {
+	llm := classify.Config{Provider: classify.ProviderOpenAI, BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", APIKey: "sk-cls"}
+	if s := (Config{Model: DefaultModel}).KeySlot(); s != DefaultModel {
+		t.Fatalf("auto KeySlot = %q", s)
+	}
+	if s := (Config{Model: DefaultModel, URL: "wss://ws-bj.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"}).KeySlot(); s != DefaultModel+"@cn-beijing" {
+		t.Fatalf("bj KeySlot = %q", s)
+	}
+	if s := (Config{Model: DefaultModel, URL: "wss://ws-sg.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime"}).KeySlot(); s != DefaultModel+"@ap-southeast-1" {
+		t.Fatalf("sg KeySlot = %q", s)
+	}
+	if s := (Config{Model: DefaultModel, URL: "wss://my-proxy.example.com/ws"}).KeySlot(); s != DefaultModel+"@custom" {
+		t.Fatalf("custom KeySlot = %q", s)
+	}
+	if s := (Config{Model: "my-custom-omni", URL: "wss://my-proxy.example.com/ws"}).KeySlot(); s != "my-custom-omni" {
+		t.Fatalf("custom model KeySlot = %q", s)
+	}
+
+	// Only empty URL ("auto") falls back to classifier key; explicit region/custom URLs never fall back.
+	if k := (Config{Model: DefaultModel}).Key(llm); k != "sk-cls" {
+		t.Fatalf("auto fallback key = %q, want sk-cls", k)
+	}
+	if k := (Config{Model: DefaultModel, URL: "wss://ws-bj.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"}).Key(llm); k != "" {
+		t.Fatalf("explicit Beijing URL should not fall back to classifier key, got %q", k)
+	}
+}
+
 // zeroCrossings counts sign changes, a rough frequency measure.
 func zeroCrossings(pcm []byte) int {
 	n, prev := 0, 0.0

@@ -167,13 +167,56 @@ func isBailianURL(raw string) bool {
 	return err == nil && u.Host != "" && IsBailianHost(u.Host)
 }
 
-// Key returns the API key to use: the model's own key first, else the
-// classifier's key (only for Qwen models when the classifier uses Bailian).
+func isPresetQwenModel(model string) bool {
+	for _, m := range Models {
+		if m == model && !strings.Contains(strings.ToLower(m), "doubao") && !strings.Contains(strings.ToLower(m), "seeduplex") {
+			return true
+		}
+	}
+	return false
+}
+
+// KeySlot returns the secret storage slot for the active model and region.
+// Preset Qwen models keep separate keys for "auto" (follow classifier),
+// Beijing ("@cn-beijing"), Singapore ("@ap-southeast-1"), and custom URL
+// ("@custom"). Custom models keep their own key under the model name.
+func (c Config) KeySlot() string {
+	m := strings.TrimSpace(c.Model)
+	if m == "" {
+		m = DefaultModel
+	}
+	if c.IsDoubao() {
+		return m
+	}
+	rawURL := strings.TrimSpace(c.URL)
+	if rawURL == "" {
+		return m
+	}
+	if !isPresetQwenModel(m) {
+		return m
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return m + "@custom"
+	}
+	host := strings.ToLower(u.Host)
+	switch {
+	case strings.Contains(host, ".cn-beijing.maas.aliyuncs.com") || host == "dashscope.aliyuncs.com":
+		return m + "@cn-beijing"
+	case strings.Contains(host, ".ap-southeast-1.maas.aliyuncs.com") || host == "dashscope-intl.aliyuncs.com":
+		return m + "@ap-southeast-1"
+	default:
+		return m + "@custom"
+	}
+}
+
+// Key returns the API key to use: the model/region's own key first, else the
+// classifier's key (only for Qwen models in "follow classifier" mode when URL is empty).
 func (c Config) Key(llm classify.Config) string {
 	if c.APIKey != "" {
 		return c.APIKey
 	}
-	if c.IsDoubao() {
+	if c.IsDoubao() || strings.TrimSpace(c.URL) != "" {
 		return ""
 	}
 	if llm.Provider == classify.ProviderOpenAI && isBailianURL(llm.BaseURL) {

@@ -373,10 +373,19 @@ func (c Config) Validate() error {
 	return nil
 }
 
+func isPresetQwenTranslateModel(model string) bool {
+	for _, m := range Models {
+		if m == model && !IsDoubaoModel(m) {
+			return true
+		}
+	}
+	return false
+}
+
 // KeySlot returns the secret storage slot for the active model and region.
-// For Qwen models configured with an explicit Beijing or Singapore Bailian
-// endpoint, keys are stored separately per region so Beijing and Singapore keys
-// never overwrite or leak into each other.
+// Preset Qwen models keep separate keys for "auto" (follow classifier),
+// Beijing ("@cn-beijing"), Singapore ("@ap-southeast-1"), and custom URL
+// ("@custom"). Custom models keep their own key under the model name.
 func (c Config) KeySlot() string {
 	m := strings.TrimSpace(c.Model)
 	if m == "" {
@@ -385,8 +394,15 @@ func (c Config) KeySlot() string {
 	if IsDoubaoModel(m) {
 		return m
 	}
-	u, err := url.Parse(strings.TrimSpace(c.URL))
+	rawURL := strings.TrimSpace(c.URL)
+	if rawURL == "" {
+		return m
+	}
+	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" {
+		if isPresetQwenTranslateModel(m) {
+			return m + "@custom"
+		}
 		return m
 	}
 	host := strings.ToLower(u.Host)
@@ -396,6 +412,9 @@ func (c Config) KeySlot() string {
 	case strings.Contains(host, ".ap-southeast-1.maas.aliyuncs.com") || host == "dashscope-intl.aliyuncs.com":
 		return m + "@ap-southeast-1"
 	default:
+		if isPresetQwenTranslateModel(m) {
+			return m + "@custom"
+		}
 		return m
 	}
 }
@@ -409,13 +428,14 @@ func isBailianHost(host string) bool {
 	return strings.HasSuffix(h, ".aliyuncs.com") || strings.HasSuffix(h, ".alibabacloud.com")
 }
 
-// Key returns the API key for the active model. Doubao never falls back to the
-// classifier's key; Qwen falls back only when the classifier uses Bailian.
+// Key returns the API key for the active model/region. Region/custom URLs
+// never fall back to the classifier's key; Qwen "follow classifier" mode
+// (empty URL) falls back only when the classifier uses Bailian.
 func (c Config) Key(llm classify.Config) string {
 	if c.APIKey != "" {
 		return c.APIKey
 	}
-	if c.IsDoubao() {
+	if c.IsDoubao() || strings.TrimSpace(c.URL) != "" {
 		return ""
 	}
 	if llm.Provider == classify.ProviderOpenAI {

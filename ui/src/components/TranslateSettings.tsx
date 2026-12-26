@@ -85,11 +85,11 @@ function textToHotWords(text: string): string[] {
   return out;
 }
 
-function translateKeySlot(model: string, customModel: boolean, mode: EndpointMode): string {
-  if (isDoubaoModel(model) || customModel) return model;
-  if (mode === "cn-beijing") return `${model}@cn-beijing`;
-  if (mode === "ap-southeast-1") return `${model}@ap-southeast-1`;
-  return model;
+function translateUrlSlot(model: string, customModel: boolean, mode: EndpointMode): string {
+  if (customModel) return model;
+  if (isDoubaoModel(model)) return mode === "custom" ? `${model}@custom` : model;
+  if (mode === "auto") return model;
+  return `${model}@${mode}`;
 }
 
 function QwenTranslateGuide() {
@@ -190,16 +190,21 @@ export function TranslateSection() {
   useEffect(() => {
     if (data && !form) {
       const f = fields(data);
-      const m = endpointMode(f.url);
+      const isCustom = !models.some((it) => it.id === f.model);
+      const m = isCustom ? "custom" : endpointMode(f.url);
       const wsMatch = f.url.match(regionURL);
-      const ws = wsMatch?.[1] ?? data.workspaceId ?? "";
+      const bjWs = f.modelUrls?.[`${f.model}@cn-beijing`]?.match(regionURL)?.[1] ?? "";
+      const sgWs = f.modelUrls?.[`${f.model}@ap-southeast-1`]?.match(regionURL)?.[1] ?? "";
+      const initRegions: Record<string, string> = {};
+      if (bjWs) initRegions["cn-beijing"] = bjWs;
+      if (sgWs) initRegions["ap-southeast-1"] = sgWs;
+      if (wsMatch?.[2]) initRegions[wsMatch[2]] = wsMatch[1];
+      const ws = wsMatch?.[1] ?? (m === "cn-beijing" || m === "ap-southeast-1" ? initRegions[m] ?? "" : "");
       setForm(f);
       setMode(m);
       setWorkspace(ws);
-      if (wsMatch?.[2]) {
-        setRegionWorkspaces({ [wsMatch[2]]: wsMatch[1] });
-      }
-      setCustomModel(!models.some((it) => it.id === f.model));
+      setRegionWorkspaces(initRegions);
+      setCustomModel(isCustom);
       setShowLegacyAuth(!!f.appId);
       setPhrasesText(phrasesToText(f.phrases));
       setHotWordsText(hotWordsToText(f.hotWords));
@@ -235,11 +240,30 @@ export function TranslateSection() {
 
   const pickModel = (model: string) => {
     const nextIsDoubao = isDoubaoModel(model);
-    const nextModelUrls = { ...(form.modelUrls ?? {}), [form.model]: form.url };
+    const curSlot = translateUrlSlot(form.model, customModel, mode);
+    const nextModelUrls: Record<string, string> = { ...(form.modelUrls ?? {}) };
+    if (curSlot) nextModelUrls[curSlot] = form.url;
+    if (customModel && form.model) nextModelUrls["__custom_model__"] = form.model;
+
     let restoredUrl = nextModelUrls[model] ?? "";
-    if (nextIsDoubao && isBailianURL(restoredUrl)) restoredUrl = "";
-    else if (!nextIsDoubao && restoredUrl.includes("bytedance.com")) restoredUrl = "";
-    setMode(endpointMode(restoredUrl));
+    let nextMode = endpointMode(restoredUrl);
+    if (!nextIsDoubao) {
+      const bjUrl = nextModelUrls[`${model}@cn-beijing`] ?? "";
+      const sgUrl = nextModelUrls[`${model}@ap-southeast-1`] ?? "";
+      const nextRegions: Record<string, string> = {};
+      if (bjUrl.match(regionURL)?.[1]) nextRegions["cn-beijing"] = bjUrl.match(regionURL)![1];
+      if (sgUrl.match(regionURL)?.[1]) nextRegions["ap-southeast-1"] = sgUrl.match(regionURL)![1];
+      setRegionWorkspaces(nextRegions);
+    }
+    if (nextIsDoubao && isBailianURL(restoredUrl)) {
+      restoredUrl = "";
+      nextMode = "auto";
+    } else if (!nextIsDoubao && restoredUrl.includes("bytedance.com")) {
+      restoredUrl = "";
+      nextMode = "auto";
+    }
+    setCustomModel(false);
+    setMode(nextMode);
     setWorkspace(restoredUrl.match(regionURL)?.[1] ?? "");
 
     const nextAllLangs =
@@ -269,6 +293,22 @@ export function TranslateSection() {
     });
   };
 
+  const enterCustomModel = () => {
+    if (customModel) return;
+    const curSlot = translateUrlSlot(form.model, false, mode);
+    const nextModelUrls: Record<string, string> = { ...(form.modelUrls ?? {}), [curSlot]: form.url };
+    const savedCustomName = nextModelUrls["__custom_model__"] ?? "";
+    const savedCustomUrl = savedCustomName ? (nextModelUrls[savedCustomName] ?? "") : "";
+    setCustomModel(true);
+    setMode("custom");
+    setWorkspace("");
+    set({
+      model: savedCustomName,
+      url: savedCustomUrl,
+      modelUrls: nextModelUrls,
+    });
+  };
+
   const toggleVoiceClone = (v: boolean) => {
     const patch: Partial<TranslateConfig> = { voiceClone: v };
     if (isDoubao && v) {
@@ -285,26 +325,37 @@ export function TranslateSection() {
   const rawDerived = (data.derivedEndpoint || "").split("?")[0];
   const qwenAutoBase = rawDerived && isBailianURL(rawDerived) ? rawDerived : QWEN_BEIJING_PUBLIC;
   const pickMode = (m: EndpointMode) => {
+    const prevSlot = translateUrlSlot(form.model, customModel, mode);
+    const nextSlot = translateUrlSlot(form.model, customModel, m);
+    const nextModelUrls = { ...(form.modelUrls ?? {}), [prevSlot]: form.url };
     setMode(m);
     if (m === "auto") {
-      set({ url: "" });
+      set({ url: "", modelUrls: nextModelUrls });
     } else if (m === "custom") {
-      set({ url: form.url || (isDoubao ? DOUBAO_ENDPOINT : qwenAutoBase) });
+      const savedCustomUrl = nextModelUrls[nextSlot] ?? "";
+      set({ url: savedCustomUrl, modelUrls: nextModelUrls });
     } else {
-      const regionWs = regionWorkspaces[m] ?? workspace;
+      const savedRegionUrl = nextModelUrls[nextSlot] ?? "";
+      const regionWs = regionWorkspaces[m] ?? savedRegionUrl.match(regionURL)?.[1] ?? "";
       setWorkspace(regionWs);
-      set({ url: buildRegionURL(regionWs, m) });
+      setRegionWorkspaces((prev) => (regionWs ? { ...prev, [m]: regionWs } : prev));
+      set({ url: regionWs ? buildRegionURL(regionWs, m) : "", modelUrls: nextModelUrls });
     }
   };
   const changeWorkspace = (id: string) => {
     setWorkspace(id);
     if (mode === "cn-beijing" || mode === "ap-southeast-1") {
+      const urlVal = id ? buildRegionURL(id, mode) : "";
+      const slot = `${form.model}@${mode}`;
       setRegionWorkspaces((prev) => ({ ...prev, [mode]: id }));
-      set({ url: buildRegionURL(id, mode) });
+      set({
+        url: urlVal,
+        modelUrls: { ...(form.modelUrls ?? {}), [slot]: urlVal },
+      });
     }
   };
 
-  const keySlot = translateKeySlot(form.model, customModel, mode);
+  const keySlot = translateUrlSlot(form.model, customModel, mode);
   const currentApiKey = modelApiKeys[keySlot] ?? null;
   const currentKeyHint =
     data.modelKeyHints?.[keySlot] ?? (keySlot === form.model && form.model === data.model && data.hasOwnKey ? data.ownKeyHint : "");
@@ -324,11 +375,25 @@ export function TranslateSection() {
     for (const [m, v] of Object.entries(modelApiKeys)) {
       if (v !== null) editedKeys[m] = v;
     }
+    const nextModelUrls: Record<string, string> = { ...(form.modelUrls ?? {}) };
+    const activeSlot = translateUrlSlot(form.model, customModel, mode);
+    if (activeSlot) nextModelUrls[activeSlot] = form.url;
+    if (customModel && form.model) nextModelUrls["__custom_model__"] = form.model;
+    if (!customModel && !isDoubao) {
+      if (regionWorkspaces["cn-beijing"] !== undefined) {
+        const bj = regionWorkspaces["cn-beijing"].trim();
+        nextModelUrls[`${form.model}@cn-beijing`] = bj ? buildRegionURL(bj, "cn-beijing") : "";
+      }
+      if (regionWorkspaces["ap-southeast-1"] !== undefined) {
+        const sg = regionWorkspaces["ap-southeast-1"].trim();
+        nextModelUrls[`${form.model}@ap-southeast-1`] = sg ? buildRegionURL(sg, "ap-southeast-1") : "";
+      }
+    }
     return {
       ...form,
       phrases: textToPhrases(phrasesText),
       hotWords: textToHotWords(hotWordsText),
-      modelUrls: { ...(form.modelUrls ?? {}), [form.model]: form.url },
+      modelUrls: nextModelUrls,
       apiKey: currentApiKey === null ? undefined : currentApiKey,
       modelApiKeys: Object.keys(editedKeys).length > 0 ? editedKeys : undefined,
     };
@@ -546,7 +611,7 @@ export function TranslateSection() {
                 })}
                 <button
                   type="button"
-                  onClick={() => setCustomModel(true)}
+                  onClick={enterCustomModel}
                   className={clsx("rounded-2xl px-3.5 py-3 text-left ring-1 transition", customModel ? "bg-accent/10 ring-accent/50" : "bg-panel-2 ring-line hover:ring-line-strong")}
                 >
                   <div className="flex items-center justify-between gap-2 text-sm font-medium">
@@ -564,7 +629,7 @@ export function TranslateSection() {
                   <Input
                     value={form.url}
                     onChange={(e) => set({ url: e.target.value.trim() })}
-                    placeholder="wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+                    placeholder="wss://..."
                     className="font-mono text-xs"
                   />
                   {form.url && <p className="mt-1 font-mono text-[11px] break-all text-subtle">实际连接：{effective}</p>}
@@ -573,7 +638,7 @@ export function TranslateSection() {
                   <Input
                     value={form.model}
                     onChange={(e) => set({ model: e.target.value.trim() })}
-                    placeholder="qwen3.8-livetranslate-flash-realtime"
+                    placeholder="填写自定义模型名称"
                     className="font-mono"
                   />
                 </Field>
@@ -665,7 +730,13 @@ export function TranslateSection() {
             >
               {currentApiKey === null && hasCurrentOwnKey ? (
                 <div className="flex gap-2">
-                  <Input value={currentKeyHint} disabled className="font-mono" />
+                  <Input
+                    value={currentKeyHint}
+                    disabled
+                    readOnly
+                    tabIndex={-1}
+                    className="font-mono select-none pointer-events-none bg-panel-2"
+                  />
                   <Button onClick={() => setCurrentApiKey("")}>更换</Button>
                 </div>
               ) : (
@@ -679,7 +750,7 @@ export function TranslateSection() {
                         ? form.appId
                           ? "填写旧版控制台 Access Token"
                           : "填写豆包语音新版控制台 API Key"
-                        : data.hasSharedKey
+                        : !customModel && mode === "auto" && data.hasSharedKey
                           ? "留空：回退使用智能分类的百炼 Key"
                           : "sk-..."
                     }
