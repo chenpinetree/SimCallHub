@@ -77,16 +77,26 @@ function voicesFor(model: string): Voice[] {
 }
 
 const DOUBAO_ENDPOINT = "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue";
+const QWEN_BEIJING_PUBLIC = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime";
+const QWEN_SINGAPORE_PUBLIC = "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime";
 const isDoubaoModel = (m: string) => m.includes("doubao") || m.includes("seeduplex");
+const isBailianURL = (u: string) => /aliyuncs\.com|alibabacloud\.com/i.test(u);
 
-// The endpoint choice: derived from the classifier, a region of the
-// workspace, or a URL typed in.
+// The endpoint choice: derived from the classifier (or public Beijing endpoint),
+// a Bailian region (optional workspace), or a custom URL typed in.
 type EndpointMode = "auto" | "ap-southeast-1" | "cn-beijing" | "custom";
 const regionURL = /^wss:\/\/([^./]+)\.(ap-southeast-1|cn-beijing)\.maas\.aliyuncs\.com\/api-ws\/v1\/realtime$/;
-const buildRegionURL = (workspace: string, region: string) => `wss://${workspace || "{WorkspaceId}"}.${region}.maas.aliyuncs.com/api-ws/v1/realtime`;
+const buildRegionURL = (workspace: string, region: "ap-southeast-1" | "cn-beijing") =>
+  workspace.trim()
+    ? `wss://${workspace.trim()}.${region}.maas.aliyuncs.com/api-ws/v1/realtime`
+    : region === "ap-southeast-1"
+      ? QWEN_SINGAPORE_PUBLIC
+      : QWEN_BEIJING_PUBLIC;
 
 function endpointMode(url: string): EndpointMode {
   if (!url || url === DOUBAO_ENDPOINT) return "auto";
+  if (url === QWEN_BEIJING_PUBLIC) return "cn-beijing";
+  if (url === QWEN_SINGAPORE_PUBLIC) return "ap-southeast-1";
   const m = url.match(regionURL);
   return m ? (m[2] as EndpointMode) : "custom";
 }
@@ -122,6 +132,7 @@ const fields = (d: AssistantConfig): AssistantConfig => {
     maxTurns: d.maxTurns,
     record: d.record,
     keepDays: d.keepDays,
+    modelUrls: { ...(d.modelUrls ?? {}) },
     voicemail: {
       enabled: vm.enabled ?? false,
       ringDelaySec: vm.ringDelaySec ?? 10,
@@ -148,7 +159,7 @@ export function AssistantSection() {
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ["assistant"], queryFn: () => api.get<AssistantSettings>("/api/settings/assistant") });
   const [form, setForm] = useState<AssistantConfig | null>(null);
-  const [apiKey, setApiKey] = useState<string | null>(null); // null: keep the stored key
+  const [modelApiKeys, setModelApiKeys] = useState<Record<string, string | null>>({}); // null/absent: keep stored key for that model
   const [mode, setMode] = useState<EndpointMode>("auto");
   const [workspace, setWorkspace] = useState("");
   const [customModel, setCustomModel] = useState(false);
@@ -223,27 +234,32 @@ export function AssistantSection() {
 
   const pickModel = (model: string) => {
     const list = voicesFor(model);
-    const isDoubao = isDoubaoModel(model);
+    const nextIsDoubao = isDoubaoModel(model);
     const nextVoice = list.some((v) => v.id === form.voice) ? form.voice : list[0].id;
     const nextVmVoice = list.some((v) => v.id === form.voicemail.voice) ? form.voicemail.voice : list[0].id;
-    const patch: Partial<AssistantConfig> = {
+    const nextModelUrls = { ...(form.modelUrls ?? {}), [form.model]: form.url };
+    let restoredUrl = nextModelUrls[model] ?? "";
+    if (nextIsDoubao && (isBailianURL(restoredUrl) || restoredUrl.includes("aliyuncs.com"))) {
+      restoredUrl = "";
+    } else if (!nextIsDoubao && restoredUrl.includes("bytedance.com")) {
+      restoredUrl = "";
+    }
+    setMode(endpointMode(restoredUrl));
+    setWorkspace(restoredUrl.match(regionURL)?.[1] ?? "");
+    set({
       model,
       voice: nextVoice,
+      url: restoredUrl,
+      modelUrls: nextModelUrls,
       voicemail: { ...form.voicemail, voice: nextVmVoice },
-    };
-    if (isDoubao && (form.url.includes("aliyuncs.com") || mode === "ap-southeast-1" || mode === "cn-beijing")) {
-      setMode("auto");
-      patch.url = "";
-    } else if (!isDoubao && form.url.includes("bytedance.com")) {
-      setMode("auto");
-      patch.url = "";
-    }
-    set(patch);
+    });
   };
+  const rawDerived = (data.derivedEndpoint || "").split("?")[0];
+  const qwenAutoBase = rawDerived && isBailianURL(rawDerived) ? rawDerived : QWEN_BEIJING_PUBLIC;
   const pickMode = (m: EndpointMode) => {
     setMode(m);
     if (m === "auto") set({ url: "" });
-    else if (m === "custom") set({ url: form.url || (isDoubao ? DOUBAO_ENDPOINT : data.derivedEndpoint.split("?")[0]) });
+    else if (m === "custom") set({ url: form.url || (isDoubao ? DOUBAO_ENDPOINT : qwenAutoBase) });
     else set({ url: buildRegionURL(workspace, m) });
   };
   const changeWorkspace = (id: string) => {
@@ -251,12 +267,34 @@ export function AssistantSection() {
     if (mode === "ap-southeast-1" || mode === "cn-beijing") set({ url: buildRegionURL(id, mode) });
   };
 
-  const payload = () => ({ ...form, apiKey: apiKey === null ? undefined : apiKey });
-  const dirty = apiKey !== null || JSON.stringify(form) !== JSON.stringify(fields(data));
+  const currentApiKey = modelApiKeys[form.model] ?? null;
+  const currentKeyHint =
+    data.modelKeyHints?.[form.model] ?? (form.model === data.model && data.hasOwnKey ? data.ownKeyHint : "");
+  const hasCurrentOwnKey = !!currentKeyHint;
+  const setCurrentApiKey = (v: string | null) => {
+    setModelApiKeys((prev) => ({ ...prev, [form.model]: v }));
+    setTestResult(null);
+    setSaveError(null);
+  };
+
+  const payload = () => {
+    const editedKeys: Record<string, string> = {};
+    for (const [m, v] of Object.entries(modelApiKeys)) {
+      if (v !== null) editedKeys[m] = v;
+    }
+    return {
+      ...form,
+      modelUrls: { ...(form.modelUrls ?? {}), [form.model]: form.url },
+      apiKey: currentApiKey === null ? undefined : currentApiKey,
+      modelApiKeys: Object.keys(editedKeys).length > 0 ? editedKeys : undefined,
+    };
+  };
+  const dirty = Object.values(modelApiKeys).some((v) => v !== null) || JSON.stringify(form) !== JSON.stringify(fields(data));
   const isDoubao = isDoubaoModel(form.model);
+  const qwenExplicitUrl = form.url && !form.url.includes("bytedance.com") ? form.url : "";
   const effective = isDoubao
     ? (form.url || DOUBAO_ENDPOINT)
-    : (form.url || data.derivedEndpoint.split("?")[0]) + (form.url.includes("model=") ? "" : `?model=${form.model}`);
+    : (qwenExplicitUrl || qwenAutoBase) + (qwenExplicitUrl.includes("model=") ? "" : `?model=${form.model}`);
   const voices = voicesFor(form.model);
 
   const conflictError =
@@ -285,7 +323,7 @@ export function AssistantSection() {
       const next = await api.put<AssistantSettings>("/api/settings/assistant", payload());
       qc.setQueryData(["assistant"], next);
       setForm(fields(next));
-      setApiKey(null);
+      setModelApiKeys({});
       if (next.voicemail?.enabled) {
         toast.ok("语音留言已开启并保存");
       } else if (next.enabled) {
@@ -526,7 +564,7 @@ export function AssistantSection() {
                   ? "火山引擎官方默认"
                   : "自定义地址"
                 : { auto: "跟随智能分类", "ap-southeast-1": "新加坡", "cn-beijing": "北京", custom: "自定义地址" }[mode]
-            }${apiKey === null && data.hasOwnKey ? " · 单独的 API Key" : ""}`}
+            }${currentApiKey === null && hasCurrentOwnKey ? " · 已配独立 API Key" : ""}`}
             defaultOpen={!!data.problem}
           >
             <div className="space-y-2">
@@ -534,6 +572,7 @@ export function AssistantSection() {
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {models.map((m) => {
                   const active = !customModel && form.model === m.id;
+                  const hasModelKey = modelApiKeys[m.id] !== undefined ? !!modelApiKeys[m.id] : !!data.modelKeyHints?.[m.id];
                   return (
                     <button
                       key={m.id}
@@ -545,8 +584,11 @@ export function AssistantSection() {
                       className={clsx("rounded-2xl px-3.5 py-3 text-left ring-1 transition", active ? "bg-accent/10 ring-accent/50" : "bg-panel-2 ring-line hover:ring-line-strong")}
                     >
                       <div className="flex items-center justify-between gap-2 text-sm font-medium">
-                        {m.name}
-                        {active && <CheckCircle2 className="size-4 shrink-0 text-accent" />}
+                        <span className="truncate">{m.name}</span>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {hasModelKey && <span className="rounded-md bg-ok/12 px-1.5 py-0.5 text-[10px] font-medium text-ok">已配 Key</span>}
+                          {active && <CheckCircle2 className="size-4 text-accent" />}
+                        </span>
                       </div>
                       <div className="mt-0.5 text-[11px] text-muted">{m.note}</div>
                     </button>
@@ -588,41 +630,45 @@ export function AssistantSection() {
                 }
               />
               {!isDoubao && (mode === "ap-southeast-1" || mode === "cn-beijing") && (
-                <Field label="业务空间 ID" hint="在百炼控制台的“业务空间”里查看，形如 ws-xxxxxxxx。北京和新加坡的业务空间和 API Key 不通用">
-                  <Input value={workspace} onChange={(e) => changeWorkspace(e.target.value.trim())} placeholder="ws-xxxxxxxx" className="font-mono" />
+                <Field label="业务空间 ID（可选）" hint="留空默认使用阿里云百炼公共域名（无需填写）；仅当控制台要求专属业务空间域名时填写，形如 ws-xxxxxxxx">
+                  <Input value={workspace} onChange={(e) => changeWorkspace(e.target.value.trim())} placeholder="留空使用阿里云公共域名，可选填 ws-xxxxxxxx" className="font-mono" />
                 </Field>
               )}
-              {mode === "custom" && <Input value={form.url} onChange={(e) => set({ url: e.target.value.trim() })} placeholder={isDoubao ? "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue" : "wss://…/api-ws/v1/realtime"} className="font-mono text-xs" />}
-              {mode === "auto" && !isDoubao && !data.derivedEndpoint && <p className="text-xs text-warn">“智能分类”里还没有百炼的 Base URL，请选择地域并填写业务空间 ID。</p>}
-              {(form.url || isDoubao || data.derivedEndpoint) && (
-                <p className="font-mono text-[11px] break-all text-subtle">
-                  实际连接：{effective}
-                </p>
-              )}
+              {mode === "custom" && <Input value={form.url} onChange={(e) => set({ url: e.target.value.trim() })} placeholder={isDoubao ? "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue" : "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"} className="font-mono text-xs" />}
+              <p className="font-mono text-[11px] break-all text-subtle">
+                实际连接：{effective}
+              </p>
             </div>
 
             <Field
-              label="API Key"
+              label="API Key（当前模型独立保存）"
               hint={
-                apiKey === null && data.hasOwnKey
-                  ? `已单独保存：${data.ownKeyHint}。只保存在本机（加密）。`
+                currentApiKey === null && hasCurrentOwnKey
+                  ? `已为当前模型单独保存：${currentKeyHint}。每个模型独立加密保存，切换模型互不影响。`
                   : isDoubao
-                    ? "请填写火山引擎的 API Key（在火山引擎控制台 > API Key 管理中创建获取）。"
+                    ? "仅用于豆包 Seeduplex 3.0，请填写火山引擎 API Key（独立保存，不会使用智能分类的 Key）。"
                     : data.hasSharedKey
-                      ? "留空则使用“智能分类”里的 API Key。接口地域不同时需要填写对应地域的 Key。"
-                      : "“智能分类”里也没有 Key，请在这里填写。"
+                      ? "每个模型独立保存专属 API Key（切换模型互不影响）。留空时将回退使用“智能分类”里的百炼 Key。"
+                      : "每个模型独立保存专属 API Key（切换模型互不影响）。请填写该模型对应的阿里云百炼 API Key。"
               }
             >
-              {apiKey === null && data.hasOwnKey ? (
+              {currentApiKey === null && hasCurrentOwnKey ? (
                 <div className="flex gap-2">
-                  <Input value={data.ownKeyHint} disabled className="font-mono" />
-                  <Button onClick={() => setApiKey("")}>更换</Button>
+                  <Input value={currentKeyHint} disabled className="font-mono" />
+                  <Button onClick={() => setCurrentApiKey("")}>更换</Button>
                 </div>
               ) : (
                 <div className="flex gap-2">
-                  <Input type="password" value={apiKey ?? ""} onChange={(e) => setApiKey(e.target.value)} placeholder={data.hasSharedKey ? "留空：使用智能分类的 Key" : "sk-..."} className="font-mono" autoComplete="off" />
-                  {apiKey !== null && (
-                    <Button variant="ghost" onClick={() => setApiKey(null)}>
+                  <Input
+                    type="password"
+                    value={currentApiKey ?? ""}
+                    onChange={(e) => setCurrentApiKey(e.target.value)}
+                    placeholder={!isDoubao && data.hasSharedKey ? "留空：回退使用智能分类的百炼 Key" : "sk-..."}
+                    className="font-mono"
+                    autoComplete="off"
+                  />
+                  {currentApiKey !== null && (
+                    <Button variant="ghost" onClick={() => setCurrentApiKey(null)}>
                       取消
                     </Button>
                   )}

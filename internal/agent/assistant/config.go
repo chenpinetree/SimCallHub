@@ -22,6 +22,8 @@ const (
 	DoubaoModelVersion    = "1.2.6.1"
 	DoubaoDefaultVoice    = "zh_female_vv_jupiter_bigtts"
 	DoubaoDefaultEndpoint = "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue"
+	QwenDefaultEndpoint   = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+	QwenIntlEndpoint      = "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime"
 	DefaultGreeting       = "喂，您好，请问是哪位呀？"
 	DefaultVoicemailText  = "您好，我现在不方便接听电话，请在听到提示音后直接留言，我看到后会尽快给您回电，谢谢。"
 	MaxVoicemailItems     = 3
@@ -77,6 +79,13 @@ type Config struct {
 
 	// Voicemail configures the AI-synthesized voicemail greeting section.
 	Voicemail VoicemailConfig `json:"voicemail"`
+
+	// ModelURLs remembers each model's configured WebSocket endpoint URL so
+	// switching models does not lose previously configured endpoints.
+	ModelURLs map[string]string `json:"modelUrls,omitempty"`
+
+	// ModelAPIKeys holds each model's decrypted API key in memory (never JSON).
+	ModelAPIKeys map[string]string `json:"-"`
 
 	// APIKey is the assistant's own key; empty uses the classifier's. It is
 	// stored sealed, never in this JSON.
@@ -144,12 +153,33 @@ func (c Config) IsDoubao() bool {
 		strings.Contains(u, "volcengine.com")
 }
 
-// Key returns the API key to use: the assistant's own, else the classifier's.
+// IsBailianHost reports whether host belongs to Alibaba Cloud Model Studio (Bailian).
+func IsBailianHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if i := strings.IndexByte(h, ':'); i >= 0 {
+		h = h[:i]
+	}
+	return strings.HasSuffix(h, ".aliyuncs.com") || strings.HasSuffix(h, ".alibabacloud.com")
+}
+
+func isBailianURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && u.Host != "" && IsBailianHost(u.Host)
+}
+
+// Key returns the API key to use: the model's own key first, else the
+// classifier's key (only for Qwen models when the classifier uses Bailian).
 func (c Config) Key(llm classify.Config) string {
 	if c.APIKey != "" {
 		return c.APIKey
 	}
-	return llm.APIKey
+	if c.IsDoubao() {
+		return ""
+	}
+	if llm.Provider == classify.ProviderOpenAI && isBailianURL(llm.BaseURL) {
+		return llm.APIKey
+	}
+	return ""
 }
 
 // turnDetection picks the voice activity detection: semantic VAD ignores
@@ -281,6 +311,12 @@ func (c *Config) Normalize() {
 	if c.Voicemail.ActiveID == "" && len(c.Voicemail.Items) > 0 {
 		c.Voicemail.ActiveID = c.Voicemail.Items[0].ID
 	}
+	if c.ModelURLs == nil {
+		c.ModelURLs = map[string]string{}
+	}
+	if c.Model != "" {
+		c.ModelURLs[c.Model] = strings.TrimSpace(c.URL)
+	}
 }
 
 // Validate checks a configuration before it is saved.
@@ -350,20 +386,23 @@ func (c Config) RingDelay() time.Duration { return time.Duration(c.RingDelaySec)
 
 // Endpoint returns the realtime WebSocket URL including the model. Without
 // an explicit URL it uses the host of the classifier's OpenAI-compatible
-// Base URL, e.g. https://ws-xxx.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1
-// becomes wss://ws-xxx.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime.
+// Base URL when it belongs to Alibaba Cloud Model Studio (Bailian), or falls
+// back to the public Bailian endpoint QwenDefaultEndpoint.
 // For Doubao, it defaults to DoubaoDefaultEndpoint.
 func (c Config) Endpoint(llm classify.Config) (string, error) {
-	raw := c.URL
+	raw := strings.TrimSpace(c.URL)
 	if raw == "" {
 		if c.IsDoubao() {
 			raw = DoubaoDefaultEndpoint
 		} else {
-			base, err := url.Parse(llm.BaseURL)
-			if err != nil || base.Host == "" || llm.Provider != classify.ProviderOpenAI {
-				return "", errors.New("请先在“短信分类”里填写百炼的 Base URL（OpenAI 兼容接口），或在这里填写实时接口地址")
+			if llm.Provider == classify.ProviderOpenAI {
+				if base, err := url.Parse(llm.BaseURL); err == nil && base.Host != "" && IsBailianHost(base.Host) {
+					raw = "wss://" + base.Host + "/api-ws/v1/realtime"
+				}
 			}
-			raw = "wss://" + base.Host + "/api-ws/v1/realtime"
+			if raw == "" {
+				raw = QwenDefaultEndpoint
+			}
 		}
 	}
 	u, err := url.Parse(raw)

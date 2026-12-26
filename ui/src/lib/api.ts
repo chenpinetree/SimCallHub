@@ -204,6 +204,7 @@ export interface AssistantConfig {
   record: "off" | "assistant" | "all";
   keepDays: number;
   voicemail: VoicemailConfig;
+  modelUrls?: Record<string, string>;
 }
 
 export interface AssistantSettings extends AssistantConfig {
@@ -213,6 +214,7 @@ export interface AssistantSettings extends AssistantConfig {
   models: string[];
   hasOwnKey: boolean;
   ownKeyHint: string;
+  modelKeyHints: Record<string, string>;
   hasSharedKey: boolean;
   problem: string;
 }

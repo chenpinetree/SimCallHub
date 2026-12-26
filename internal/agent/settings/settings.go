@@ -258,6 +258,10 @@ func (s *Settings) SetSelfTestTarget(ctx context.Context, deviceID, number strin
 	return s.store.SetSetting(ctx, deviceKey(deviceID, "selftest_to"), number)
 }
 
+func assistantModelAPIKey(model string) string {
+	return keyAssistantAPIKey + "." + strings.ToLower(strings.TrimSpace(model))
+}
+
 // Assistant returns the call assistant configuration.
 func (s *Settings) Assistant(ctx context.Context) (assistant.Config, error) {
 	cfg := assistant.DefaultConfig()
@@ -265,28 +269,90 @@ func (s *Settings) Assistant(ctx context.Context) (assistant.Config, error) {
 		return cfg, err
 	}
 	cfg.Normalize()
-	key, err := s.secret(ctx, keyAssistantAPIKey)
-	if err != nil {
-		return cfg, fmt.Errorf("读取 AI 接听的 API Key：%w", err)
+
+	seen := map[string]struct{}{}
+	candidates := make([]string, 0, len(assistant.Models)+len(cfg.ModelURLs)+1)
+	addCandidate := func(m string) {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			return
+		}
+		if _, ok := seen[m]; ok {
+			return
+		}
+		seen[m] = struct{}{}
+		candidates = append(candidates, m)
 	}
-	cfg.APIKey = key
+	for _, m := range assistant.Models {
+		addCandidate(m)
+	}
+	addCandidate(cfg.Model)
+	for m := range cfg.ModelURLs {
+		addCandidate(m)
+	}
+
+	cfg.ModelAPIKeys = make(map[string]string)
+	for _, m := range candidates {
+		k, err := s.secret(ctx, assistantModelAPIKey(m))
+		if err != nil {
+			return cfg, fmt.Errorf("读取 AI 接听的 API Key：%w", err)
+		}
+		if k != "" {
+			cfg.ModelAPIKeys[m] = k
+		}
+	}
+
+	// Legacy fallback: migrate/read old single-slot key for the active model if
+	// no per-model key has been stored for it yet.
+	if cfg.Model != "" && cfg.ModelAPIKeys[cfg.Model] == "" {
+		legacyKey, err := s.secret(ctx, keyAssistantAPIKey)
+		if err != nil {
+			return cfg, fmt.Errorf("读取 AI 接听的 API Key：%w", err)
+		}
+		if legacyKey != "" {
+			cfg.ModelAPIKeys[cfg.Model] = legacyKey
+		}
+	}
+
+	cfg.APIKey = cfg.ModelAPIKeys[cfg.Model]
 	return cfg, nil
 }
 
 // SetAssistant saves the call assistant configuration. apiKey replaces the
-// assistant's own key unless it is nil; an empty key removes it, so the
-// classifier's is used again.
+// active model's own key unless it is nil; an empty key removes it.
 func (s *Settings) SetAssistant(ctx context.Context, cfg assistant.Config, apiKey *string) error {
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
 	if apiKey != nil {
-		if err := s.setSecret(ctx, keyAssistantAPIKey, *apiKey); err != nil {
+		if err := s.setSecret(ctx, assistantModelAPIKey(cfg.Model), *apiKey); err != nil {
 			return err
+		}
+		if *apiKey == "" {
+			if legacyKey, err := s.secret(ctx, keyAssistantAPIKey); err == nil && legacyKey != "" {
+				if err := s.setSecret(ctx, keyAssistantAPIKey, ""); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return s.setJSON(ctx, keyAssistant, cfg)
+}
+
+// SetAssistantModelKeys persists per-model API keys without modifying other
+// assistant settings. An empty value clears that model's stored key.
+func (s *Settings) SetAssistantModelKeys(ctx context.Context, keys map[string]string) error {
+	for model, val := range keys {
+		m := strings.TrimSpace(model)
+		if m == "" {
+			continue
+		}
+		if err := s.setSecret(ctx, assistantModelAPIKey(m), strings.TrimSpace(val)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Notify returns the push configuration, with the rules and every

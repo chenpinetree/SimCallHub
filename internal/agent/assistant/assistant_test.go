@@ -31,8 +31,36 @@ func TestEndpoint(t *testing.T) {
 	if got, _ := cfg.Endpoint(llm); got != "wss://example.com/rt?model=x" {
 		t.Fatalf("explicit URL = %q", got)
 	}
-	if _, err := DefaultConfig().Endpoint(classify.Config{Provider: classify.ProviderAnthropic}); err == nil {
-		t.Fatal("no error without a Bailian base URL")
+	wantPublic := QwenDefaultEndpoint + "?model=" + DefaultModel
+	if got, err := DefaultConfig().Endpoint(classify.Config{Provider: classify.ProviderAnthropic}); err != nil || got != wantPublic {
+		t.Fatalf("non-OpenAI fallback Endpoint = %q, %v; want %q", got, err, wantPublic)
+	}
+	if got, err := DefaultConfig().Endpoint(classify.Config{Provider: classify.ProviderOpenAI, BaseURL: "https://api.deepseek.com/v1"}); err != nil || got != wantPublic {
+		t.Fatalf("non-Bailian fallback Endpoint = %q, %v; want %q", got, err, wantPublic)
+	}
+}
+
+func TestDoubaoNeverFallsBackToClassifierKey(t *testing.T) {
+	llm := classify.Config{
+		Provider: classify.ProviderOpenAI,
+		BaseURL:  "https://dashscope.aliyuncs.com/compatible-mode/v1",
+		APIKey:   "sk-bailian-secret",
+	}
+	doubao := Config{Model: DoubaoDefaultModel}
+	if got := doubao.Key(llm); got != "" {
+		t.Fatalf("Doubao Key(llm) = %q, want empty", got)
+	}
+	doubao.APIKey = "volc-own-key"
+	if got := doubao.Key(llm); got != "volc-own-key" {
+		t.Fatalf("Doubao own Key(llm) = %q, want volc-own-key", got)
+	}
+	qwen := Config{Model: DefaultModel}
+	if got := qwen.Key(llm); got != "sk-bailian-secret" {
+		t.Fatalf("Qwen Bailian fallback Key(llm) = %q, want sk-bailian-secret", got)
+	}
+	nonBailianLLM := classify.Config{Provider: classify.ProviderOpenAI, BaseURL: "https://api.deepseek.com/v1", APIKey: "sk-deepseek"}
+	if got := qwen.Key(nonBailianLLM); got != "" {
+		t.Fatalf("Qwen non-Bailian Key(llm) = %q, want empty", got)
 	}
 }
 
@@ -422,6 +450,7 @@ func TestWarmupFailureLeavesCallToOwner(t *testing.T) {
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	cfg := DefaultConfig()
+	cfg.APIKey = "sk-test"
 	cfg.URL = "ws" + strings.TrimPrefix(down.URL, "http") + "/api-ws/v1/realtime"
 	a.prepare(context.Background(), "dev1", cfg)
 

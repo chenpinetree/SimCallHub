@@ -130,6 +130,70 @@ func TestAssistantOwnKey(t *testing.T) {
 	}
 }
 
+func TestAssistantPerModelKeysAndLegacyMigration(t *testing.T) {
+	s, st := open(t)
+	ctx := context.Background()
+
+	// Seed a legacy single-slot key and verify it works as fallback for the active model.
+	legacy := "sk-legacy-global"
+	if err := s.setSecret(ctx, keyAssistantAPIKey, legacy); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Assistant(ctx)
+	if err != nil || got.APIKey != legacy || got.ModelAPIKeys[got.Model] != legacy {
+		t.Fatalf("legacy fallback = %+v, err=%v", got, err)
+	}
+
+	// Save a Doubao key and a Qwen3.8 key independently; neither overwrites the other.
+	doubaoCfg := assistant.DefaultConfig()
+	doubaoCfg.Model = assistant.DoubaoDefaultModel
+	doubaoKey := "volc-key-1111"
+	if err := s.SetAssistant(ctx, doubaoCfg, &doubaoKey); err != nil {
+		t.Fatal(err)
+	}
+
+	qwenCfg := assistant.DefaultConfig()
+	qwenCfg.Model = "qwen3.8-omni-flash-realtime"
+	qwenCfg.URL = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+	qwenKey := "sk-qwen38-2222"
+	if err := s.SetAssistant(ctx, qwenCfg, &qwenKey); err != nil {
+		t.Fatal(err)
+	}
+
+	// Batch save another model's key too.
+	if err := s.SetAssistantModelKeys(ctx, map[string]string{
+		"qwen3.5-omni-plus-realtime": "sk-qwen35-3333",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reload while Qwen3.8 is active and check all per-model keys are preserved.
+	reloaded, err := s.Assistant(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.APIKey != qwenKey {
+		t.Fatalf("active APIKey = %q, want %q", reloaded.APIKey, qwenKey)
+	}
+	if reloaded.ModelAPIKeys[assistant.DoubaoDefaultModel] != doubaoKey {
+		t.Fatalf("Doubao key = %q, want %q", reloaded.ModelAPIKeys[assistant.DoubaoDefaultModel], doubaoKey)
+	}
+	if reloaded.ModelAPIKeys["qwen3.5-omni-plus-realtime"] != "sk-qwen35-3333" {
+		t.Fatalf("Qwen3.5 Plus key = %q", reloaded.ModelAPIKeys["qwen3.5-omni-plus-realtime"])
+	}
+
+	// Switch active model back to Doubao without passing a key: Doubao's own key loads.
+	doubaoCfg.URL = ""
+	if err := s.SetAssistant(ctx, doubaoCfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	switched, err := s.Assistant(ctx)
+	if err != nil || switched.APIKey != doubaoKey {
+		t.Fatalf("switched back to Doubao APIKey = %q, err=%v", switched.APIKey, err)
+	}
+	_ = st
+}
+
 // Before there were several channels, the push rules were saved with the
 // Telegram settings.
 func TestNotifyRulesReadFromLegacyTelegram(t *testing.T) {

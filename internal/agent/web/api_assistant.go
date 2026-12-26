@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/chenpinetree/SimCallHub/internal/agent/assistant"
+	"github.com/chenpinetree/SimCallHub/internal/agent/classify"
 	"github.com/chenpinetree/SimCallHub/internal/agent/service"
 )
 
@@ -48,30 +49,45 @@ type assistantSettingsJSON struct {
 	Endpoint        string   `json:"endpoint"`
 	DerivedEndpoint string   `json:"derivedEndpoint"`
 	WorkspaceID     string   `json:"workspaceId"` // from the classifier's Base URL, if any
-	Models          []string `json:"models"`
-	HasOwnKey       bool     `json:"hasOwnKey"`
-	OwnKeyHint      string   `json:"ownKeyHint"`
-	HasSharedKey    bool     `json:"hasSharedKey"` // the classifier has a key
-	Problem         string   `json:"problem"`      // why calls cannot be answered with this setup
+	Models          []string          `json:"models"`
+	HasOwnKey       bool              `json:"hasOwnKey"`
+	OwnKeyHint      string            `json:"ownKeyHint"`
+	ModelKeyHints   map[string]string `json:"modelKeyHints"`
+	HasSharedKey    bool              `json:"hasSharedKey"` // the classifier has a key
+	Problem         string            `json:"problem"`      // why calls cannot be answered with this setup
 }
 
 // assistantRequest is the form. APIKey nil keeps the stored key; "" removes
 // it.
 type assistantRequest struct {
 	assistant.Config
-	APIKey *string `json:"apiKey"`
+	APIKey       *string           `json:"apiKey"`
+	ModelAPIKeys map[string]string `json:"modelApiKeys,omitempty"`
 }
 
 func (s *Server) assistantSettings(r *http.Request, cfg assistant.Config) assistantSettingsJSON {
-	out := assistantSettingsJSON{Config: cfg, Models: assistant.Models, HasOwnKey: cfg.APIKey != "", OwnKeyHint: keyHint(cfg.APIKey)}
+	modelKeyHints := map[string]string{}
+	for m, k := range cfg.ModelAPIKeys {
+		if k != "" {
+			modelKeyHints[m] = keyHint(k)
+		}
+	}
+	out := assistantSettingsJSON{
+		Config:        cfg,
+		Models:        assistant.Models,
+		HasOwnKey:     cfg.APIKey != "",
+		OwnKeyHint:    keyHint(cfg.APIKey),
+		ModelKeyHints: modelKeyHints,
+	}
 	llm, err := s.Settings.LLM(r.Context())
 	if err != nil {
 		out.Problem = err.Error()
 		return out
 	}
-	out.HasSharedKey = llm.APIKey != ""
-	derived := cfg
-	derived.URL = ""
+	out.HasSharedKey = llm.APIKey != "" && llm.Provider == classify.ProviderOpenAI && assistant.IsBailianHost(hostOf(llm.BaseURL))
+	// Always derive DerivedEndpoint using a fixed Qwen model so Doubao's
+	// endpoint never leaks into Qwen's auto-derived URL.
+	derived := assistant.Config{Model: assistant.DefaultModel}
 	if d, err := derived.Endpoint(llm); err == nil {
 		out.DerivedEndpoint = d
 		if u, err := url.Parse(d); err == nil {
@@ -85,12 +101,16 @@ func (s *Server) assistantSettings(r *http.Request, cfg assistant.Config) assist
 	} else if out.Endpoint, err = cfg.Endpoint(llm); err != nil {
 		out.Problem = err.Error()
 	} else if cfg.Key(llm) == "" {
-		out.Problem = "还没有 API Key：在这里填写，或在“智能分类”里配置"
+		if cfg.IsDoubao() {
+			out.Problem = "还没有 API Key：请在“模型与接口”中填写火山引擎 API Key"
+		} else {
+			out.Problem = "还没有 API Key：请在这里填写该模型的 API Key，或在“智能分类”里配置阿里云百炼 Key"
+		}
 	}
 	return out
 }
 
-// withAssistantKey applies the form's key over the stored one.
+// withAssistantKey applies the form's key over the stored one for the target model.
 func (s *Server) withAssistantKey(r *http.Request, req assistantRequest) (assistant.Config, error) {
 	cfg := req.Config
 	cfg.Normalize()
@@ -100,13 +120,17 @@ func (s *Server) withAssistantKey(r *http.Request, req assistantRequest) (assist
 		cfg.APIKey = strings.TrimSpace(*req.APIKey)
 		return cfg, nil
 	}
+	if v, ok := req.ModelAPIKeys[cfg.Model]; ok {
+		cfg.APIKey = strings.TrimSpace(v)
+		return cfg, nil
+	}
 	stored, err := s.Settings.Assistant(r.Context())
 	if err != nil {
 		return cfg, err
 	}
-	cfg.APIKey = stored.APIKey
-	// The key used is the assistant's own or the classifier's; either may
-	// go to the endpoint it was saved for, or to Bailian itself.
+	cfg.APIKey = stored.ModelAPIKeys[cfg.Model]
+	// The key used is the model's own or the classifier's; either may
+	// go to the endpoint it was saved for, or to Bailian/Doubao itself.
 	llm, err := s.Settings.LLM(r.Context())
 	if err != nil {
 		return cfg, err
@@ -119,20 +143,17 @@ func (s *Server) withAssistantKey(r *http.Request, req assistantRequest) (assist
 		return cfg, nil // Validate reports it; nothing is sent
 	}
 	host := hostOf(target)
-	was, _ := stored.Endpoint(llm)
-	derived := cfg
-	derived.URL = ""
+	prevModelCfg := assistant.Config{Model: cfg.Model, URL: stored.ModelURLs[cfg.Model]}
+	if prevModelCfg.URL == "" && cfg.Model == stored.Model {
+		prevModelCfg.URL = stored.URL
+	}
+	was, _ := prevModelCfg.Endpoint(llm)
+	derived := assistant.Config{Model: cfg.Model}
 	from, _ := derived.Endpoint(llm)
-	if host != hostOf(was) && host != hostOf(from) && !bailianHost(host) {
+	if host != hostOf(was) && host != hostOf(from) && !assistant.IsBailianHost(host) && host != hostOf(assistant.DoubaoDefaultEndpoint) {
 		return cfg, errRetypeKey
 	}
 	return cfg, nil
-}
-
-// bailianHost reports Alibaba Cloud Model Studio (Bailian) hosts, where a
-// Bailian key may always go.
-func bailianHost(host string) bool {
-	return strings.HasSuffix(host, ".aliyuncs.com") || strings.HasSuffix(host, ".alibabacloud.com")
 }
 
 func (s *Server) getAssistant(w http.ResponseWriter, r *http.Request) {
@@ -178,6 +199,15 @@ func (s *Server) putAssistant(w http.ResponseWriter, r *http.Request) {
 	} else {
 		cfg.Voicemail.Items = []assistant.VoicemailItem{}
 	}
+	// Preserve saved modelUrls from storage and merge incoming edits.
+	mergedURLs := map[string]string{}
+	for m, u := range stored.ModelURLs {
+		mergedURLs[m] = u
+	}
+	for m, u := range req.ModelURLs {
+		mergedURLs[m] = strings.TrimSpace(u)
+	}
+	cfg.ModelURLs = mergedURLs
 	cfg.Normalize()
 	if err := validateOutboundURL(r.Context(), cfg.URL); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
@@ -195,6 +225,21 @@ func (s *Server) putAssistant(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, err)
 		return
 	}
+	if len(req.ModelAPIKeys) > 0 {
+		otherKeys := map[string]string{}
+		for m, v := range req.ModelAPIKeys {
+			if m == cfg.Model && req.APIKey != nil {
+				continue
+			}
+			otherKeys[m] = v
+		}
+		if len(otherKeys) > 0 {
+			if err := s.Settings.SetAssistantModelKeys(r.Context(), otherKeys); err != nil {
+				s.serverError(w, err)
+				return
+			}
+		}
+	}
 	switch {
 	case cfg.Voicemail.Enabled:
 		s.Devices.Note(r.Context(), "info", "语音留言已开启（模型 "+cfg.Model+"）")
@@ -203,7 +248,11 @@ func (s *Server) putAssistant(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.Devices.Note(r.Context(), "info", "AI 接听与语音留言设置已保存（均处于关闭状态）")
 	}
-	writeJSON(w, http.StatusOK, s.assistantSettings(r, cfg))
+	fresh, err := s.Settings.Assistant(r.Context())
+	if err != nil {
+		fresh = cfg
+	}
+	writeJSON(w, http.StatusOK, s.assistantSettings(r, fresh))
 }
 
 func (s *Server) testAssistant(w http.ResponseWriter, r *http.Request) {

@@ -1027,3 +1027,69 @@ func TestClassifierRenameSyncsSkipCategories(t *testing.T) {
 		t.Fatalf("historical message category should remain unchanged without reclassify, got %+v", list.Items)
 	}
 }
+
+func TestAssistantDerivedEndpointAndPerModelKeys(t *testing.T) {
+	e := newTestEnv(t)
+	e.login(t)
+
+	// Save Doubao as the active model with its own key.
+	var out assistantSettingsJSON
+	if code := e.call(t, "PUT", "/api/settings/assistant", map[string]any{
+		"enabled":        false,
+		"ringDelaySec":   10,
+		"greeting":       "你好",
+		"model":          "doubao-seeduplex-3.0",
+		"voice":          "zh_female_vv_jupiter_bigtts",
+		"maxDurationSec": 180,
+		"speechRate":     1.1,
+		"style":          "warm",
+		"dailyLimit":     20,
+		"perCallerMax":   3,
+		"maxTurns":       12,
+		"record":         "assistant",
+		"keepDays":       90,
+		"apiKey":         "volc-key-9999",
+		"modelApiKeys": map[string]string{
+			"qwen3.8-omni-flash-realtime": "sk-qwen38-8888",
+		},
+	}, &out); code != http.StatusOK {
+		t.Fatalf("put assistant = %d", code)
+	}
+
+	// DerivedEndpoint must NEVER contain ByteDance URL even when Doubao is active.
+	if strings.Contains(out.DerivedEndpoint, "bytedance.com") {
+		t.Fatalf("DerivedEndpoint leaked ByteDance URL: %q", out.DerivedEndpoint)
+	}
+	if !strings.HasPrefix(out.DerivedEndpoint, "wss://dashscope.aliyuncs.com/api-ws/v1/realtime") {
+		t.Fatalf("DerivedEndpoint = %q, want public Bailian endpoint", out.DerivedEndpoint)
+	}
+	if out.ModelKeyHints["doubao-seeduplex-3.0"] == "" || out.ModelKeyHints["qwen3.8-omni-flash-realtime"] == "" {
+		t.Fatalf("expected both per-model key hints, got %+v", out.ModelKeyHints)
+	}
+
+	// Switch to Qwen3.8 without passing apiKey: its own saved key and public endpoint stay intact.
+	var qwenOut assistantSettingsJSON
+	if code := e.call(t, "PUT", "/api/settings/assistant", map[string]any{
+		"enabled":        false,
+		"ringDelaySec":   10,
+		"greeting":       "你好",
+		"model":          "qwen3.8-omni-flash-realtime",
+		"voice":          "Tina",
+		"maxDurationSec": 180,
+		"speechRate":     1.1,
+		"style":          "warm",
+		"dailyLimit":     20,
+		"perCallerMax":   3,
+		"maxTurns":       12,
+		"record":         "assistant",
+		"keepDays":       90,
+	}, &qwenOut); code != http.StatusOK {
+		t.Fatalf("switch to qwen = %d", code)
+	}
+	if !qwenOut.HasOwnKey || qwenOut.OwnKeyHint != out.ModelKeyHints["qwen3.8-omni-flash-realtime"] {
+		t.Fatalf("Qwen own key lost after switch: %+v", qwenOut)
+	}
+	if strings.Contains(qwenOut.Endpoint, "bytedance.com") {
+		t.Fatalf("Qwen Endpoint leaked ByteDance URL: %q", qwenOut.Endpoint)
+	}
+}
