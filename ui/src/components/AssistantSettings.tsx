@@ -198,6 +198,7 @@ export function AssistantSection() {
   const [mode, setMode] = useState<EndpointMode>("auto");
   const [workspace, setWorkspace] = useState("");
   const [regionWorkspaces, setRegionWorkspaces] = useState<Record<string, string>>({});
+  const [editingWorkspaces, setEditingWorkspaces] = useState<Record<string, boolean>>({});
   const [customModel, setCustomModel] = useState(false);
   const [busy, setBusy] = useState<"save" | "test" | "generate" | "delete" | null>(null);
   const [replacingId, setReplacingId] = useState<string | null>(null);
@@ -417,6 +418,13 @@ export function AssistantSection() {
   };
   const dirty = Object.values(modelApiKeys).some((v) => v !== null) || JSON.stringify(form) !== JSON.stringify(fields(data));
   const isDoubao = isDoubaoModel(form.model);
+  const savedWorkspace =
+    !isDoubao && !customModel && (mode === "ap-southeast-1" || mode === "cn-beijing")
+      ? (data.modelUrls?.[`${form.model}@${mode}`]?.match(regionURL)?.[1] ??
+        (data.model === form.model && endpointMode(data.url) === mode ? (data.url.match(regionURL)?.[1] ?? "") : ""))
+      : "";
+  const isEditingWorkspace = !!editingWorkspaces[keySlot];
+  const workspaceLocked = !!savedWorkspace && !isEditingWorkspace;
   const qwenExplicitUrl = form.url && (customModel || !form.url.includes("bytedance.com")) ? form.url : "";
   const effective = isDoubao
     ? (form.url || DOUBAO_ENDPOINT)
@@ -461,6 +469,7 @@ export function AssistantSection() {
       qc.setQueryData(["assistant"], next);
       setForm(fields(next));
       setModelApiKeys({});
+      setEditingWorkspaces({});
       if (next.voicemail?.enabled) {
         toast.ok("语音留言已开启并保存");
       } else if (next.enabled) {
@@ -815,12 +824,45 @@ export function AssistantSection() {
                     }
                     hint={<BailianGuide />}
                   >
-                    <Input
-                      value={workspace}
-                      onChange={(e) => changeWorkspace(e.target.value.trim())}
-                      placeholder="必填，请填写阿里云百炼业务空间 ID，形如 ws-xxxxxxxx"
-                      className="font-mono"
-                    />
+                    {workspaceLocked ? (
+                      <div className="flex gap-2">
+                        <Input
+                          value={savedWorkspace}
+                          disabled
+                          readOnly
+                          tabIndex={-1}
+                          className="font-mono select-none pointer-events-none bg-panel-2"
+                        />
+                        <Button
+                          onClick={() => {
+                            setEditingWorkspaces((prev) => ({ ...prev, [keySlot]: true }));
+                            changeWorkspace("");
+                          }}
+                        >
+                          更换
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="flex gap-2">
+                        <Input
+                          value={workspace}
+                          onChange={(e) => changeWorkspace(e.target.value.trim())}
+                          placeholder="必填，请填写阿里云百炼业务空间 ID，形如 ws-xxxxxxxx"
+                          className="font-mono"
+                        />
+                        {savedWorkspace && (
+                          <Button
+                            variant="ghost"
+                            onClick={() => {
+                              setEditingWorkspaces((prev) => ({ ...prev, [keySlot]: false }));
+                              changeWorkspace(savedWorkspace);
+                            }}
+                          >
+                            取消
+                          </Button>
+                        )}
+                      </div>
+                    )}
                   </Field>
                 )}
                 {mode === "custom" && <Input value={form.url} onChange={(e) => set({ url: e.target.value.trim() })} placeholder={isDoubao ? "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue" : "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"} className="font-mono text-xs" />}
