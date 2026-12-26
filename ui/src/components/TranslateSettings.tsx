@@ -11,7 +11,8 @@ const models = [
 ];
 
 const qwenVoices = [
-  { id: "Cherry", name: "Cherry 芊悦（温暖女声）" },
+  { id: "Tina", name: "Tina 甜甜（温暖女声 · 默认）" },
+  { id: "Cherry", name: "Cherry 芊悦（清亮女声）" },
   { id: "Nofish", name: "Nofish 不吃鱼（个性音色）" },
 ];
 
@@ -65,6 +66,7 @@ const fields = (d: TranslateConfig): TranslateConfig => ({
   enabled: d.enabled ?? false,
   model: d.model || "qwen3.8-livetranslate-flash-realtime",
   url: d.url || "",
+  appId: d.appId || "",
   modelUrls: { ...(d.modelUrls ?? {}) },
   voiceClone: d.voiceClone ?? true,
   cloneFrequency: d.cloneFrequency === "always" ? "always" : "once",
@@ -414,13 +416,29 @@ export function TranslateSection() {
               </div>
             )}
 
+            {isDoubao && !customModel && (
+              <Field
+                label="APP ID（旧版控制台鉴权选填）"
+                hint="使用「豆包语音新版控制台 → API Key 管理」的 API Key 时请留空；若使用旧版控制台的 Access Token，请在此填写对应应用的 APP ID（且需确保该应用已开通“豆包同声传译大模型”）"
+              >
+                <Input
+                  value={form.appId ?? ""}
+                  onChange={(e) => set({ appId: e.target.value.trim() })}
+                  placeholder="新版 API Key 留空；旧版控制台填写 APP ID，如 9331216694"
+                  className="font-mono"
+                />
+              </Field>
+            )}
+
             <Field
-              label="API Key（当前模型独立保存）"
+              label={isDoubao && form.appId ? "Access Token（旧版控制台 · 独立保存）" : "API Key（当前模型独立保存）"}
               hint={
                 currentApiKey === null && hasCurrentOwnKey
                   ? `已为当前模型单独保存：${currentKeyHint}。每个模型独立加密保存，切换模型互不影响。`
                   : isDoubao
-                    ? "仅用于豆包同声传译 2.0，请填写火山引擎 API Key（自动附带 X-Api-Resource-Id: volc.service_type.10053，不会使用智能分类 Key）。"
+                    ? form.appId
+                      ? "请填写该 APP ID 对应的旧版控制台 Access Token（请求头将使用 X-Api-App-Id + X-Api-Access-Key + X-Api-Resource-Id: volc.service_type.10053）。"
+                      : "仅用于豆包同声传译 2.0，请填写「豆包语音新版控制台 → API Key 管理」中的 API Key（注意：不是火山方舟 Ark Key，且所在项目须已开通“豆包同声传译大模型”）。"
                     : data.hasSharedKey
                       ? "每个模型独立保存专属 API Key（切换模型互不影响）。留空时将回退使用“智能分类”里的百炼 Key。"
                       : "每个模型独立保存专属 API Key（切换模型互不影响）。请填写该模型对应的阿里云百炼 API Key。"

@@ -106,6 +106,7 @@ type Config struct {
 	Enabled             bool              `json:"enabled"`
 	Model               string            `json:"model"`
 	URL                 string            `json:"url"`
+	AppID               string            `json:"appId,omitempty"` // optional Doubao legacy console APP ID
 	ModelURLs           map[string]string `json:"modelUrls,omitempty"`
 	VoiceClone          bool              `json:"voiceClone"`
 	CloneFrequency      string            `json:"cloneFrequency"` // "once" or "always" (Qwen)
@@ -159,6 +160,7 @@ func (c *Config) Normalize() {
 		c.Model = strings.TrimSpace(c.Model)
 	}
 	c.URL = strings.TrimSpace(c.URL)
+	c.AppID = strings.TrimSpace(c.AppID)
 	if c.CloneFrequency != "always" {
 		c.CloneFrequency = "once"
 	}

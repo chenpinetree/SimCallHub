@@ -99,6 +99,36 @@ func (s *qwenStream) sendEvent(ctx context.Context, ev map[string]any) error {
 }
 
 func (s *qwenStream) configure(ctx context.Context, cfg Config, targetLang string) error {
+	// Per Alibaba Cloud Model Studio docs: wait for session.created first,
+	// then send session.update and wait for session.updated.
+	createdCtx, createdCancel := context.WithTimeout(ctx, 8*time.Second)
+	for {
+		_, data, err := s.ws.Read(createdCtx)
+		if err != nil {
+			createdCancel()
+			return fmt.Errorf("等待千问同传连接就绪失败：%w", err)
+		}
+		var ev qwenServerEvent
+		if json.Unmarshal(data, &ev) != nil {
+			continue
+		}
+		if ev.Type == "error" {
+			createdCancel()
+			msg := "未知错误"
+			if ev.Error != nil && ev.Error.Message != "" {
+				msg = ev.Error.Message
+				if ev.Error.Code != "" {
+					msg = ev.Error.Code + "：" + msg
+				}
+			}
+			return fmt.Errorf("千问同传初始化失败：%s", msg)
+		}
+		if ev.Type == "session.created" {
+			break
+		}
+	}
+	createdCancel()
+
 	outVoice := "default"
 	if !cfg.VoiceClone && strings.TrimSpace(cfg.Voice) != "" {
 		outVoice = strings.TrimSpace(cfg.Voice)
@@ -118,10 +148,20 @@ func (s *qwenStream) configure(ctx context.Context, cfg Config, targetLang strin
 		"output_modalities": []string{"text", "audio"},
 		"audio": map[string]any{
 			"input": map[string]any{
-				"format":      "pcm",
-				"sample_rate": 16000,
+				"format": map[string]any{
+					"type":        "pcm",
+					"sample_rate": 16000,
+				},
+				"turn_detection": map[string]any{
+					"type":      "speaker_detection",
+					"threshold": 0.5,
+				},
 			},
 			"output": map[string]any{
+				"format": map[string]any{
+					"type":        "pcm",
+					"sample_rate": 24000,
+				},
 				"voice": outVoice,
 			},
 		},
@@ -306,6 +346,7 @@ func (s *qwenStream) Close() error {
 	if s.closed.Swap(true) {
 		return nil
 	}
+	_ = s.sendEvent(context.Background(), map[string]any{"type": "session.finish"})
 	s.cancel()
 	return s.ws.Close(websocket.StatusNormalClosure, "")
 }

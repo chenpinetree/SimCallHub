@@ -52,18 +52,48 @@ func openDoubaoStream(ctx context.Context, cfg Config, endpoint, apiKey string, 
 	defer cancel()
 
 	connID := newUUID()
+	key := strings.TrimSpace(apiKey)
+	key = strings.TrimPrefix(key, "Bearer ")
+	key = strings.TrimSpace(key)
+	appID := strings.TrimSpace(cfg.AppID)
+
+	// Support both Volcengine new-console API Key (X-Api-Key) and legacy console
+	// APP ID + Access Token (X-Api-App-Id / X-Api-App-Key + X-Api-Access-Key).
+	// Also allow pasting "APPID:AccessToken" directly into the API Key field.
+	if appID == "" {
+		if id, tok, ok := strings.Cut(key, ":"); ok && len(id) >= 6 && len(tok) >= 8 && !strings.ContainsAny(id, " -") {
+			appID, key = strings.TrimSpace(id), strings.TrimSpace(tok)
+		}
+	}
+
+	headers := http.Header{
+		"X-Api-Resource-Id": {DoubaoResourceID},
+		"X-Api-Connect-Id":  {connID},
+		"X-Api-Request-Id":  {connID},
+	}
+	if appID != "" {
+		headers.Set("X-Api-App-Id", appID)
+		headers.Set("X-Api-App-Key", appID)
+		headers.Set("X-Api-Access-Key", key)
+	} else {
+		headers.Set("X-Api-Key", key)
+	}
+
 	ws, resp, err := websocket.Dial(dialCtx, endpoint, &websocket.DialOptions{
-		HTTPHeader: http.Header{
-			"X-Api-Key":         {apiKey},
-			"X-Api-Resource-Id": {DoubaoResourceID},
-			"X-Api-Connect-Id":  {connID},
-		},
+		HTTPHeader: headers,
 	})
 	if err != nil {
 		if resp != nil && resp.Body != nil {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
-			if text := strings.TrimSpace(string(body)); text != "" {
+			text := strings.TrimSpace(string(body))
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				if appID == "" {
+					return nil, fmt.Errorf("连接豆包同声传译接口失败（%d）：%s。请确认填写的是「豆包语音新版控制台 → API Key 管理」中的 API Key（非火山方舟 Ark Key），且所属项目已开通「豆包同声传译大模型」；若使用旧版控制台的 Access Token，请同时填写对应的 APP ID", resp.StatusCode, text)
+				}
+				return nil, fmt.Errorf("连接豆包同声传译接口失败（%d）：%s。请确认 APP ID 与 Access Token 正确，且该应用已开通「豆包同声传译大模型」", resp.StatusCode, text)
+			}
+			if text != "" {
 				return nil, fmt.Errorf("连接豆包同声传译接口失败（%d）：%s", resp.StatusCode, text)
 			}
 			return nil, fmt.Errorf("连接豆包同声传译接口失败（%d）", resp.StatusCode)

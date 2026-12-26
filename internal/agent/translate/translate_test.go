@@ -94,8 +94,22 @@ func TestQwenAndDoubaoMockWebSocket(t *testing.T) {
 			return
 		}
 		defer ws.CloseNow()
+		_ = ws.Write(r.Context(), websocket.MessageText, []byte(`{"type":"session.created"}`))
 		_, data, err := ws.Read(r.Context())
-		if err != nil || !strings.Contains(string(data), "session.update") {
+		if err != nil {
+			return
+		}
+		var req map[string]any
+		if json.Unmarshal(data, &req) != nil || req["type"] != "session.update" {
+			return
+		}
+		// Verify session.audio.input.format is an object {type, sample_rate}, not a string.
+		sess, _ := req["session"].(map[string]any)
+		audio, _ := sess["audio"].(map[string]any)
+		in, _ := audio["input"].(map[string]any)
+		fmtObj, ok := in["format"].(map[string]any)
+		if !ok || fmtObj["type"] != "pcm" {
+			_ = ws.Write(r.Context(), websocket.MessageText, []byte(`{"type":"error","error":{"code":"invalid_value","message":"Invalid value for field 'session.audio.input.format'."}}`))
 			return
 		}
 		_ = ws.Write(r.Context(), websocket.MessageText, []byte(`{"type":"session.updated"}`))
@@ -130,10 +144,12 @@ func TestQwenAndDoubaoMockWebSocket(t *testing.T) {
 	}
 	_ = qs.Close()
 
-	// 2. Mock Doubao AST server
+	// 2. Mock Doubao AST server (supports both new X-Api-Key and legacy AppID+AccessKey)
 	doubaoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Api-Key") != "volc-key" || r.Header.Get("X-Api-Resource-Id") != DoubaoResourceID {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		okNew := r.Header.Get("X-Api-Key") == "volc-key"
+		okLegacy := r.Header.Get("X-Api-App-Id") == "9331216694" && r.Header.Get("X-Api-Access-Key") == "legacy-token"
+		if (!okNew && !okLegacy) || r.Header.Get("X-Api-Resource-Id") != DoubaoResourceID {
+			http.Error(w, `{"error":"Invalid X-Api-Key"}`, http.StatusUnauthorized)
 			return
 		}
 		ws, err := websocket.Accept(w, r, nil)
@@ -176,6 +192,15 @@ func TestQwenAndDoubaoMockWebSocket(t *testing.T) {
 		t.Fatal("timeout waiting for doubao audio")
 	}
 	_ = ds.Close()
+
+	// 2b. Verify Doubao legacy APP ID + Access Token auth headers.
+	legacyCfg := dbCfg
+	legacyCfg.AppID = "9331216694"
+	dsLegacy, err := OpenStream(context.Background(), legacyCfg, legacyCfg.URL, "legacy-token", StreamParams{Role: "caller", SourceLang: "auto", TargetLang: "zh"})
+	if err != nil {
+		t.Fatalf("OpenStream doubao legacy auth: %v", err)
+	}
+	_ = dsLegacy.Close()
 }
 
 func TestBridgeMixingAndTXIsolation(t *testing.T) {
@@ -199,6 +224,7 @@ func TestBridgeMixingAndTXIsolation(t *testing.T) {
 			return
 		}
 		defer ws.CloseNow()
+		_ = ws.Write(r.Context(), websocket.MessageText, []byte(`{"type":"session.created"}`))
 		_, _, _ = ws.Read(r.Context())
 		_ = ws.Write(r.Context(), websocket.MessageText, []byte(`{"type":"session.updated"}`))
 		pcm24k := make([]byte, 960)

@@ -166,6 +166,7 @@ export interface TranslateConfig {
   enabled: boolean;
   model: string;
   url: string;
+  appId?: string;
   modelUrls?: Record<string, string>;
   voiceClone: boolean;
   cloneFrequency: "once" | "always";
