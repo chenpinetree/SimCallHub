@@ -254,6 +254,16 @@ export function AssistantSection() {
       voicemail: { ...form.voicemail, voice: nextVmVoice },
     });
   };
+  const changeCustomModel = (model: string) => {
+    const list = voicesFor(model);
+    const nextVoice = list.some((v) => v.id === form.voice) ? form.voice : list[0].id;
+    const nextVmVoice = list.some((v) => v.id === form.voicemail.voice) ? form.voicemail.voice : list[0].id;
+    set({
+      model,
+      voice: nextVoice,
+      voicemail: { ...form.voicemail, voice: nextVmVoice },
+    });
+  };
   const rawDerived = (data.derivedEndpoint || "").split("?")[0];
   const qwenAutoBase = rawDerived && isBailianURL(rawDerived) ? rawDerived : QWEN_BEIJING_PUBLIC;
   const pickMode = (m: EndpointMode) => {
@@ -291,7 +301,7 @@ export function AssistantSection() {
   };
   const dirty = Object.values(modelApiKeys).some((v) => v !== null) || JSON.stringify(form) !== JSON.stringify(fields(data));
   const isDoubao = isDoubaoModel(form.model);
-  const qwenExplicitUrl = form.url && !form.url.includes("bytedance.com") ? form.url : "";
+  const qwenExplicitUrl = form.url && (customModel || !form.url.includes("bytedance.com")) ? form.url : "";
   const effective = isDoubao
     ? (form.url || DOUBAO_ENDPOINT)
     : (qwenExplicitUrl || qwenAutoBase) + (qwenExplicitUrl.includes("model=") ? "" : `?model=${form.model}`);
@@ -558,12 +568,16 @@ export function AssistantSection() {
           <Collapsible
             icon={Cpu}
             title="模型与接口"
-            subtitle={`${models.find((m) => m.id === form.model)?.name ?? form.model} · ${
-              isDoubao
-                ? mode === "auto"
-                  ? "火山引擎官方默认"
-                  : "自定义地址"
-                : { auto: "跟随智能分类", "ap-southeast-1": "新加坡", "cn-beijing": "北京", custom: "自定义地址" }[mode]
+            subtitle={`${
+              customModel
+                ? `自定义 · ${form.model || "未填模型"} · ${form.url ? "自定义地址" : "未填地址"}`
+                : `${models.find((m) => m.id === form.model)?.name ?? form.model} · ${
+                    isDoubao
+                      ? mode === "auto"
+                        ? "火山引擎官方默认"
+                        : "自定义地址"
+                      : { auto: "跟随智能分类", "ap-southeast-1": "新加坡", "cn-beijing": "北京", custom: "自定义地址" }[mode]
+                  }`
             }${currentApiKey === null && hasCurrentOwnKey ? " · 已配独立 API Key" : ""}`}
             defaultOpen={!!data.problem}
           >
@@ -606,39 +620,64 @@ export function AssistantSection() {
                   <div className="mt-0.5 text-[11px] text-muted">填写其他实时模型或快照版本</div>
                 </button>
               </div>
-              {customModel && <Input value={form.model} onChange={(e) => pickModel(e.target.value.trim())} placeholder="doubao-seeduplex-3.0 或 qwen3.8-omni-flash-realtime" className="font-mono" />}
             </div>
 
-            <div className="space-y-2">
-              <div className="text-[13px] font-medium">接口地址</div>
-              <Segmented
-                size="sm"
-                value={isDoubao ? (mode === "custom" ? "custom" : "auto") : mode}
-                onChange={pickMode}
-                options={
-                  isDoubao
-                    ? [
-                        { value: "auto", label: "火山引擎官方默认" },
-                        { value: "custom", label: "自定义地址" },
-                      ]
-                    : [
-                        { value: "auto", label: "跟随智能分类" },
-                        { value: "ap-southeast-1", label: "新加坡" },
-                        { value: "cn-beijing", label: "北京" },
-                        { value: "custom", label: "自定义" },
-                      ]
-                }
-              />
-              {!isDoubao && (mode === "ap-southeast-1" || mode === "cn-beijing") && (
-                <Field label="业务空间 ID（可选）" hint="留空默认使用阿里云百炼公共域名（无需填写）；仅当控制台要求专属业务空间域名时填写，形如 ws-xxxxxxxx">
-                  <Input value={workspace} onChange={(e) => changeWorkspace(e.target.value.trim())} placeholder="留空使用阿里云公共域名，可选填 ws-xxxxxxxx" className="font-mono" />
+            {customModel ? (
+              <>
+                <Field label="WebSocket 地址" hint="填写兼容实时语音协议的 WebSocket 接口地址（以 wss:// 开头）">
+                  <Input
+                    value={form.url}
+                    onChange={(e) => set({ url: e.target.value.trim() })}
+                    placeholder="wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+                    className="font-mono text-xs"
+                  />
+                  {form.url && (
+                    <p className="mt-1 font-mono text-[11px] break-all text-subtle">
+                      实际连接：{effective}
+                    </p>
+                  )}
                 </Field>
-              )}
-              {mode === "custom" && <Input value={form.url} onChange={(e) => set({ url: e.target.value.trim() })} placeholder={isDoubao ? "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue" : "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"} className="font-mono text-xs" />}
-              <p className="font-mono text-[11px] break-all text-subtle">
-                实际连接：{effective}
-              </p>
-            </div>
+                <Field label="模型名称" hint="填写目标实时语音模型 ID 或快照版本名称">
+                  <Input
+                    value={form.model}
+                    onChange={(e) => changeCustomModel(e.target.value.trim())}
+                    placeholder="例如 qwen3.8-omni-flash-realtime 或 doubao-seeduplex-3.0"
+                    className="font-mono"
+                  />
+                </Field>
+              </>
+            ) : (
+              <div className="space-y-2">
+                <div className="text-[13px] font-medium">接口地址</div>
+                <Segmented
+                  size="sm"
+                  value={isDoubao ? (mode === "custom" ? "custom" : "auto") : mode}
+                  onChange={pickMode}
+                  options={
+                    isDoubao
+                      ? [
+                          { value: "auto", label: "火山引擎官方默认" },
+                          { value: "custom", label: "自定义地址" },
+                        ]
+                      : [
+                          { value: "auto", label: "跟随智能分类" },
+                          { value: "ap-southeast-1", label: "新加坡" },
+                          { value: "cn-beijing", label: "北京" },
+                          { value: "custom", label: "自定义" },
+                        ]
+                  }
+                />
+                {!isDoubao && (mode === "ap-southeast-1" || mode === "cn-beijing") && (
+                  <Field label="业务空间 ID（可选）" hint="留空默认使用阿里云百炼公共域名（无需填写）；仅当控制台要求专属业务空间域名时填写，形如 ws-xxxxxxxx">
+                    <Input value={workspace} onChange={(e) => changeWorkspace(e.target.value.trim())} placeholder="留空使用阿里云公共域名，可选填 ws-xxxxxxxx" className="font-mono" />
+                  </Field>
+                )}
+                {mode === "custom" && <Input value={form.url} onChange={(e) => set({ url: e.target.value.trim() })} placeholder={isDoubao ? "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue" : "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"} className="font-mono text-xs" />}
+                <p className="font-mono text-[11px] break-all text-subtle">
+                  实际连接：{effective}
+                </p>
+              </div>
+            )}
 
             <Field
               label="API Key（当前模型独立保存）"
